@@ -68,6 +68,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxContextChars: 6000,
   targetContinueWords: 1000,
   studioMode: 'fullscreen',
+  editorTheme: 'ink',
+  editorFontFamily: 'serif',
+  editorFontSize: 16,
+  editorLineHeight: 1.9,
+  editorMaxWidth: 740,
+  assistantContinuationMode: true,
+  autoSilentStoryBible: true,
   activeBookId: '',
   defaultSystemPrompt: DEFAULT_SYSTEM_PROMPT,
   summaryPromptTemplate: DEFAULT_SUMMARY_PROMPT,
@@ -110,6 +117,12 @@ export const runtimeState = {
   showOutline: false,
   zenMode: false,
   sidebarCollapsed: false,
+  rightPanelOpen: true,
+  rightPanelTab: 'beats',
+  activeBeatId: '',
+  plotBranches: [],
+  silentBibleBusy: false,
+  activeDrawer: '',
   forceFullRewriteMode: false,
   selection: {
     chapterId: null,
@@ -124,6 +137,7 @@ export const runtimeState = {
     chapterId: null,
     rangeStart: 0,
     rangeEnd: 0,
+    insertCursorPos: null,
     originalText: '',
     generatedText: '',
     lastInstruction: '',
@@ -164,6 +178,7 @@ export function createEmptyVolume(index = 1, partial = {}) {
 
 export function createEmptyChapter(index = 1, partial = {}, volumeId = '') {
   const content = partial.content ?? '';
+  const rawBeats = Array.isArray(partial.beats) ? partial.beats : [];
   return {
     id: partial.id || uid('ch'),
     volumeId: partial.volumeId || volumeId || '',
@@ -171,10 +186,40 @@ export function createEmptyChapter(index = 1, partial = {}, volumeId = '') {
     outline: partial.outline ?? '',
     nextBeat: partial.nextBeat ?? '',
     summary: partial.summary ?? '',
+    beats: rawBeats
+      .filter((b) => b && String(b.text || '').trim())
+      .map((b) => ({
+        id: b.id || uid('beat'),
+        text: String(b.text || '').trim(),
+        done: Boolean(b.done),
+      })),
     content,
     _cachedWords: typeof partial._cachedWords === 'number' ? partial._cachedWords : countWords(content),
     updatedAt: partial.updatedAt || Date.now(),
   };
+}
+
+export function normalizeCharacterCards(rawCards) {
+  if (!Array.isArray(rawCards)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawCards) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: item.id || uid('chr'),
+      name,
+      role: String(item.role || '').trim(),
+      state: String(item.state || '').trim(),
+      relations: String(item.relations || '').trim(),
+      updatedAt: item.updatedAt || Date.now(),
+    });
+  }
+  return out;
 }
 
 export function createDefaultVoiceProfile(partial = {}) {
@@ -269,6 +314,7 @@ export function createDefaultBook(title = '未命名小说', linkedWorldBook = '
     voiceProfile: createDefaultVoiceProfile({ styleAnalysis: DEFAULT_BOILERPLATE_STYLE }),
     wiOverrides: normalizeWIOverrides(null),
     glossary: [],
+    characterCards: [],
     plotThreads: [],
     volumes: [firstVol],
     chapters: [firstCh],
@@ -314,6 +360,7 @@ export function normalizeBookStructure(rawBook) {
     voiceProfile: vp,
     wiOverrides: normalizeWIOverrides(rawBook.wiOverrides),
     glossary: normalizeBookGlossary(rawBook.glossary, uid),
+    characterCards: normalizeCharacterCards(rawBook.characterCards),
     plotThreads: Array.isArray(rawBook.plotThreads)
       ? rawBook.plotThreads.map((t) => ({
           id: t.id || uid('thr'),

@@ -11,14 +11,17 @@ import { enforceGlossaryOnProseText } from './consistency.js';
 import { formatStreamingPreview } from './context-engine.js';
 
 export const TASK_META = Object.freeze({
-  continue: { label: '按细纲定向续写', channel: 'prose' },
-  rewrite: { label: '划词与整章重写', channel: 'prose' },
-  summary: { label: '单章/批量记忆摘要', channel: 'utility' },
+  continue: { label: '按节拍定向续写', channel: 'prose' },
+  rewrite: { label: '划词与局部改写', channel: 'prose' },
+  insert: { label: '光标处原地插写', channel: 'prose' },
+  branches: { label: '卡文三走向提案', channel: 'utility' },
+  beats: { label: '章节场景节拍拆解', channel: 'utility' },
+  summary: { label: '故事圣经与章节摘要', channel: 'utility' },
   volume_summary: { label: '分卷宏观归档合成', channel: 'utility' },
-  threads: { label: '伏笔与剧情线盘点', channel: 'utility' },
+  threads: { label: '线索与伏笔盘点', channel: 'utility' },
   worldinfo: { label: '世界书新设定提取', channel: 'utility' },
-  voice: { label: '样章原作文风剖析', channel: 'utility' },
-  consistency: { label: '全书称谓与名词巡检', channel: 'utility' },
+  voice: { label: '样章笔触标本提炼', channel: 'utility' },
+  consistency: { label: '全书专名与称谓巡检', channel: 'utility' },
 });
 
 let activeAbortController = null;
@@ -149,11 +152,20 @@ export function buildFinalMessagesAndRawPayload({
 
   const cleanSys = String(systemPrompt || '').trim();
   const cleanUser = String(prompt || '').trim();
+  const storyAssistant = String(promptSegments?.storyAssistantBlock || '').trim();
 
   if (!allowPreset) {
     const messages = [];
     if (cleanSys) messages.push({ role: 'system', content: cleanSys });
-    messages.push({ role: 'user', content: cleanUser });
+    if (storyAssistant && promptSegments) {
+      const bg = String(promptSegments.backgroundBlock || '').trim();
+      const task = String(promptSegments.taskBlock || '').trim();
+      if (bg) messages.push({ role: 'user', content: bg });
+      messages.push({ role: 'assistant', content: storyAssistant });
+      if (task) messages.push({ role: 'user', content: task });
+    } else {
+      messages.push({ role: 'user', content: cleanUser });
+    }
     return {
       messages,
       rawSystemPrompt: cleanSys,
@@ -182,13 +194,23 @@ export function buildFinalMessagesAndRawPayload({
     pushRoleMsg(m?.role || 'system', m?.content);
   }
 
-  const hasDepthSlots =
-    (depthDeep.length > 0 || depthNear.length > 0) &&
+  const hasSegmentedLayout = Boolean(
     promptSegments &&
-    typeof promptSegments === 'object';
+      typeof promptSegments === 'object' &&
+      (storyAssistant || depthDeep.length > 0 || depthNear.length > 0)
+  );
 
-  if (!hasDepthSlots) {
+  if (!hasSegmentedLayout) {
     pushRoleMsg('user', cleanUser);
+  } else if (storyAssistant) {
+    // v3.0 沉浸续接布局：背景档案(user) -> depth_deep -> 紧邻上文原文(assistant) -> depth_near -> 极简导演指令(user)
+    const bg = String(promptSegments.backgroundBlock || '').trim();
+    const task = String(promptSegments.taskBlock || '').trim();
+    pushRoleMsg('user', bg || '请参考上文继续推进故事。');
+    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
+    pushRoleMsg('assistant', storyAssistant);
+    for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+    pushRoleMsg('user', task || '请紧接上文自然续写下一段正文。');
   } else {
     const bg = String(promptSegments.backgroundBlock || '').trim();
     const recent = String(promptSegments.recentProseBlock || '').trim();
@@ -241,9 +263,9 @@ export function buildFinalMessagesAndRawPayload({
 
   const rawSystemPrompt = [cleanSys, ...beforeBlocks].filter(Boolean).join('\n\n');
   let rawPrompt = '';
-  if (hasDepthSlots) {
+  if (hasSegmentedLayout) {
     const bg = String(promptSegments.backgroundBlock || '').trim();
-    const recent = String(promptSegments.recentProseBlock || '').trim();
+    const recent = storyAssistant || String(promptSegments.recentProseBlock || '').trim();
     const task = String(promptSegments.taskBlock || '').trim();
     rawPrompt = [bg, ...depthDeepBlocks, recent, ...depthNearBlocks, task, ...afterBlocks]
       .filter(Boolean)

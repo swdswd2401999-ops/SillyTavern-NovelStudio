@@ -1247,7 +1247,7 @@ export function applyBorrowedRegexScripts({
   };
 
   if (!original) return emptyRes;
-  if (taskType !== 'continue' && taskType !== 'rewrite' && taskType !== 'manual_prose') {
+  if (taskType !== 'continue' && taskType !== 'rewrite' && taskType !== 'insert' && taskType !== 'manual_prose') {
     return emptyRes;
   }
 
@@ -1354,8 +1354,8 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     presetApiName: '',
   };
 
-  // 物理隔离：仅正文创作主通道（continue / rewrite）允许复用酒馆预设，后台提炼任务 100% 隔离
-  if (taskType !== 'continue' && taskType !== 'rewrite') {
+  // 物理隔离：仅正文创作主通道（continue / rewrite / insert）允许复用酒馆预设，后台提炼任务 100% 隔离
+  if (taskType !== 'continue' && taskType !== 'rewrite' && taskType !== 'insert') {
     return emptyPayload;
   }
 

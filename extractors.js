@@ -492,3 +492,246 @@ export function collectPlotThreadsPromptBlock(book, targetChapterId, enabled = t
     visibleThreads,
   };
 }
+
+/* ---------------- 4. v3.0 故事引擎：角色状态卡、卡文 3 走向、场景节拍拆解与静默圣经更新 ---------------- */
+
+export function collectCharacterCardsPromptBlock(book, scanSeed = '', maxCards = 12) {
+  const cards = Array.isArray(book?.characterCards) ? book.characterCards.filter((c) => c?.name?.trim()) : [];
+  if (!cards.length) return '';
+
+  const seedLower = String(scanSeed || '').toLowerCase();
+  const scored = cards.map((c, idx) => {
+    const hit = seedLower && seedLower.includes(c.name.toLowerCase()) ? 100 : 0;
+    const isMain = /主角|女主|男主/.test(c.role || '') ? 20 : 0;
+    return { c, score: hit + isMain, idx };
+  });
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+  const lines = scored.slice(0, maxCards).map(({ c }) => {
+    const rolePart = c.role ? `（${c.role}）` : '';
+    const details = [c.state ? `现状：${c.state}` : '', c.relations ? `关系：${c.relations}` : '']
+      .filter(Boolean)
+      .join('｜');
+    return `- ${c.name}${rolePart}${details ? `：${details}` : ''}`;
+  });
+  return `【主要人物实时状态】\n${lines.join('\n')}`;
+}
+
+export function buildPlotBranchesRequest(book, chapter) {
+  const charBlock = collectCharacterCardsPromptBlock(book, `${chapter.title}\n${chapter.outline}\n${chapter.content?.slice(-1200) || ''}`, 8);
+  const recentTail = String(chapter.content || '').trim().slice(-2400);
+  const prevSummaries = (book.chapters || [])
+    .slice(0, Math.max(0, (book.chapters || []).findIndex((c) => c.id === chapter.id)))
+    .filter((c) => c.summary?.trim())
+    .slice(-4)
+    .map((c) => `- ${c.title}：${c.summary.trim()}`)
+    .join('\n');
+
+  const systemPrompt = [
+    '你是一位经验丰富的长篇小说剧情编剧与节奏顾问。',
+    '请结合当前前文、人物状态与本章细纲，构思 3 个风格与冲突走向截然不同的下一段剧情发展方案，帮作者打破卡文。',
+    '只输出纯 JSON 数组（恰好 3 项），不要输出任何额外解释或寒暄。',
+  ].join('\n');
+
+  const prompt = [
+    `书名：《${book.bookTitle || '未命名小说'}》 · 当前章：${chapter.title}`,
+    book.globalSynopsis?.trim() ? `总纲：${book.globalSynopsis.trim().slice(0, 600)}` : '',
+    charBlock,
+    prevSummaries ? `近期前情：\n${prevSummaries}` : '',
+    chapter.outline?.trim() ? `本章细纲：${chapter.outline.trim()}` : '',
+    recentTail ? `紧邻前文末尾：\n${recentTail}` : '（本章尚未动笔，请构思开篇切入走向）',
+    [
+      '请严格按以下 JSON 数组格式输出 3 个差异化方案（例如：冲突升级 / 暗线反转 / 人物心理张力）：',
+      '[',
+      '  {',
+      '    "tag": "4~6字走向类型标签（如：冲突升级 / 暗线反转 / 情感拉扯）",',
+      '    "title": "6~12字精炼标题",',
+      '    "summary": "20~40字一句话看点说明",',
+      '    "instruction": "60~120字可直接交给写作模型执行的具体剧情节拍指令（明确动作、转折或信息差，不要空泛抒情）"',
+      '  }',
+      ']',
+    ].join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return { systemPrompt, prompt };
+}
+
+export function parsePlotBranchesResult(rawOutput) {
+  const arr = parseRobustLLMJson(rawOutput, 'array');
+  if (!Array.isArray(arr) || !arr.length) {
+    throw new Error('未能解析出有效的剧情走向提案');
+  }
+  return arr
+    .filter((item) => item && typeof item === 'object' && (item.instruction || item.summary || item.title))
+    .slice(0, 4)
+    .map((item, idx) => ({
+      tag: String(item.tag || `方向 ${idx + 1}`).trim(),
+      title: String(item.title || `剧情走向 ${idx + 1}`).trim(),
+      summary: String(item.summary || '').trim(),
+      instruction: String(item.instruction || item.summary || item.title || '').trim(),
+    }));
+}
+
+export function buildChapterBeatsRequest(book, chapter) {
+  const chIdx = (book.chapters || []).findIndex((c) => c.id === chapter.id);
+  const prevCh = chIdx > 0 ? book.chapters[chIdx - 1] : null;
+  const charBlock = collectCharacterCardsPromptBlock(book, `${chapter.title}\n${chapter.outline}`, 8);
+
+  const systemPrompt = [
+    '你是擅长把控长篇网文/小说章节节奏的分场编剧。',
+    '请根据本章细纲与前情，把本章拆解为 3~5 个清晰、连贯、可直接逐段执笔的场景节拍（Beats）。',
+    '只输出纯 JSON 数组，不要输出任何额外解释或寒暄。',
+  ].join('\n');
+
+  const prompt = [
+    `书名：《${book.bookTitle || '未命名小说'}》 · 目标章节：${chapter.title}`,
+    book.globalSynopsis?.trim() ? `总纲：${book.globalSynopsis.trim().slice(0, 600)}` : '',
+    charBlock,
+    prevCh?.summary?.trim() ? `上一章（${prevCh.title}）摘要：${prevCh.summary.trim()}` : '',
+    chapter.outline?.trim() ? `本章整体细纲：\n${chapter.outline.trim()}` : '',
+    chapter.content?.trim() ? `本章已写正文末尾：\n${chapter.content.trim().slice(-1500)}` : '',
+    [
+      '请输出 3~5 个按时间顺序推进的场景节拍（若本章已写部分内容，仅拆解接下来未写的后续节拍）：',
+      '[',
+      '  { "text": "35~90字具体场景节拍（包含出场人物、核心动作/对话目标与本拍结尾小钩子）" }',
+      ']',
+    ].join('\n'),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return { systemPrompt, prompt };
+}
+
+export function parseChapterBeatsResult(rawOutput, uidFn = (p) => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`) {
+  const arr = parseRobustLLMJson(rawOutput, 'array');
+  if (!Array.isArray(arr) || !arr.length) {
+    throw new Error('未能解析出有效的章节场景节拍');
+  }
+  return arr
+    .map((item) => {
+      const text = typeof item === 'string' ? item.trim() : String(item?.text || item?.beat || '').trim();
+      return text ? { id: uidFn('beat'), text, done: false } : null;
+    })
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+export function buildSilentStoryBibleUpdateRequest(book, chapter) {
+  const existingChars = (book.characterCards || [])
+    .slice(0, 20)
+    .map((c) => `- ${c.name}（${c.role || '角色'}）：现状=${c.state || '未知'}；关系=${c.relations || '未知'}`)
+    .join('\n');
+
+  const activeThreads = (book.plotThreads || [])
+    .filter((t) => t.status === 'active' || t.status === 'progressed')
+    .slice(0, 20)
+    .map((t) => `- ID: "${t.id}" | ${t.title}：${t.latestNote || '待推进'}`)
+    .join('\n');
+
+  const rawContent = String(chapter.content || '').trim();
+  const safeContent =
+    rawContent.length > 20000
+      ? `${rawContent.slice(0, 12000)}\n\n……[中间节选省略]……\n\n${rawContent.slice(-8000)}`
+      : rawContent;
+
+  const systemPrompt = [
+    '你是长篇小说后台故事圣经维护助手。',
+    '请仅凭一次阅读本章正文，精准提炼：1) 本章高密度事实摘要；2) 本章有状态/位置/关系变动或首次登场的关键人物最新状态卡；3) 关键伏笔线索的新增、推进或回收。',
+    '只输出纯 JSON 对象，绝不输出任何多余寒暄。',
+  ].join('\n');
+
+  const prompt = [
+    `书名：《${book.bookTitle || '未命名小说'}》 · 章节：${chapter.title}`,
+    existingChars ? `既有角色状态卡：\n${existingChars}` : '既有角色状态卡：（暂无）',
+    activeThreads ? `既有活跃线索：\n${activeThreads}` : '既有活跃线索：（暂无）',
+    `<chapter_prose>\n${safeContent}\n</chapter_prose>`,
+    [
+      '请严格按以下 JSON 对象输出（characterUpdates 仅列本章实际出场且有重要信息或状态变化的角色，最多 6 人，不收路人甲）：',
+      '{',
+      '  "summary": "120~240字客观事实性本章摘要（事件结果、地点转移、人物状态与关键情报）",',
+      '  "characterUpdates": [',
+      '    { "name": "角色标准名", "role": "简短定位如主角/配角/反派", "state": "本章结束时的最新位置、伤势、情绪或行动目标(15~45字)", "relations": "与主角或他人的关键关系变动(可选, 0~35字)" }',
+      '  ],',
+      '  "newThreads": [ { "type": "foreshadow 或 subplot", "title": "6~16字线索标题", "note": "30~80字说明" } ],',
+      '  "progressedThreads": [ { "id": "匹配既有线索原 ID", "note": "30~80字最新进展" } ],',
+      '  "resolvedThreads": [ { "id": "匹配已在本章完结回收的原 ID", "resolutionNote": "20~60字收束结果" } ]',
+      '}',
+    ].join('\n'),
+  ].join('\n\n');
+
+  return { systemPrompt, prompt };
+}
+
+export function parseSilentStoryBibleUpdateResult(rawOutput) {
+  const parsed = parseRobustLLMJson(rawOutput, 'object');
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('故事圣经更新返回格式无效');
+  }
+  const summary = String(parsed.summary || '').trim();
+  const characterUpdates = Array.isArray(parsed.characterUpdates)
+    ? parsed.characterUpdates
+        .filter((c) => c && typeof c === 'object' && String(c.name || '').trim())
+        .map((c) => ({
+          name: String(c.name).trim(),
+          role: String(c.role || '').trim(),
+          state: String(c.state || '').trim(),
+          relations: String(c.relations || '').trim(),
+        }))
+    : [];
+  return {
+    summary,
+    characterUpdates,
+    newThreads: Array.isArray(parsed.newThreads) ? parsed.newThreads : [],
+    progressedThreads: Array.isArray(parsed.progressedThreads) ? parsed.progressedThreads : [],
+    resolvedThreads: Array.isArray(parsed.resolvedThreads) ? parsed.resolvedThreads : [],
+  };
+}
+
+export function applySilentStoryBibleUpdate(book, chapter, parsed, uidFn) {
+  if (!book || !chapter || !parsed) {
+    return { summaryUpdated: false, charactersUpdated: 0, threadsAdded: 0, threadsProgressed: 0, threadsResolved: 0 };
+  }
+  let summaryUpdated = false;
+  if (parsed.summary && parsed.summary.length >= 10) {
+    chapter.summary = parsed.summary;
+    chapter.updatedAt = Date.now();
+    summaryUpdated = true;
+  }
+
+  if (!Array.isArray(book.characterCards)) book.characterCards = [];
+  let charactersUpdated = 0;
+  for (const upd of parsed.characterUpdates || []) {
+    if (!upd.name) continue;
+    const found = book.characterCards.find(
+      (c) => c.name.trim().toLowerCase() === upd.name.trim().toLowerCase()
+    );
+    if (found) {
+      if (upd.role) found.role = upd.role;
+      if (upd.state) found.state = upd.state;
+      if (upd.relations) found.relations = upd.relations;
+      found.updatedAt = Date.now();
+    } else {
+      book.characterCards.push({
+        id: uidFn('chr'),
+        name: upd.name,
+        role: upd.role || '角色',
+        state: upd.state || '',
+        relations: upd.relations || '',
+        updatedAt: Date.now(),
+      });
+    }
+    charactersUpdated++;
+  }
+
+  const thrStats = applyParsedThreadsAuditIntoBook(book, chapter, parsed, uidFn);
+  return {
+    summaryUpdated,
+    charactersUpdated,
+    threadsAdded: thrStats.added,
+    threadsProgressed: thrStats.progressed,
+    threadsResolved: thrStats.resolved,
+  };
+}

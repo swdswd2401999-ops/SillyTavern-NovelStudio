@@ -1,12 +1,12 @@
 {
-  "display_name": "Novel Studio (小说续写与重写工作台)",
+  "display_name": "Novel Studio (沉浸式小说创作工作台)",
   "loading_order": 45,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
   "author": "NovelStudio Contributors",
-  "version": "2.2.2",
+  "version": "3.0.0",
   "homePage": "https://github.com/swdswd2401999-ops/SillyTavern-NovelStudio",
   "auto_update": true
 }

@@ -109,11 +109,15 @@ function cloneBookForStorage(book) {
         }))
       : [],
     plotThreads: Array.isArray(book.plotThreads) ? book.plotThreads.map((t) => ({ ...t })) : [],
+    characterCards: Array.isArray(book.characterCards) ? book.characterCards.map((c) => ({ ...c })) : [],
     volumes: Array.isArray(book.volumes) ? book.volumes.map((v) => ({ ...v })) : [],
     chapters: Array.isArray(book.chapters)
       ? book.chapters.map((ch) => {
           const { _cachedWords, ...restCh } = ch;
-          return { ...restCh };
+          return {
+            ...restCh,
+            beats: Array.isArray(ch.beats) ? ch.beats.map((b) => ({ ...b })) : [],
+          };
         })
       : [],
   };

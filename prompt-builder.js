@@ -24,6 +24,7 @@ import {
 import {
   collectVoiceAnchorBlocks,
   collectPlotThreadsPromptBlock,
+  collectCharacterCardsPromptBlock,
 } from './extractors.js';
 
 import { collectBorrowedPresetPayload } from './preset-bridge.js';
@@ -328,6 +329,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const charContext = collectCharacterContext();
   const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 3600, preloadedWI, book);
   const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
+  const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 10);
 
   const baseSys = presetTakingOver ? '' : settings.defaultSystemPrompt || DEFAULT_SYSTEM_PROMPT;
 
@@ -351,31 +353,53 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     : '';
 
   const archivedVolumeWrapBlock = memResult.volumeMemoryBlock
-    ? `<archived_volume_memory>\n以下是本书前序分卷的宏观归档记忆，续写时请严格保持早期主线、人物关系与时间线一致：\n${memResult.volumeMemoryBlock}\n</archived_volume_memory>`
+    ? `<archived_volume_memory>\n${memResult.volumeMemoryBlock}\n</archived_volume_memory>`
     : '';
 
   const dynamicMemoryParts = [];
   if (memResult.recalledMemoryBlock) {
-    dynamicMemoryParts.push(`[关联前情闪回：跨卷/早期高相关旧章明细唤醒]\n${memResult.recalledMemoryBlock}`);
+    dynamicMemoryParts.push(`[跨卷关联前情]\n${memResult.recalledMemoryBlock}`);
   }
   if (memResult.chapterMemoryBlock) {
-    dynamicMemoryParts.push(`[近期章节连载明细记忆]\n${memResult.chapterMemoryBlock}`);
+    dynamicMemoryParts.push(`[近期章节前情]\n${memResult.chapterMemoryBlock}`);
   }
   const dynamicMemoryWrapBlock = dynamicMemoryParts.length
     ? `<recent_and_recalled_memory>\n${dynamicMemoryParts.join('\n\n')}\n</recent_and_recalled_memory>`
     : '';
 
-  const storySoFarBlock = recentTextJoined ? `<story_so_far>\n${recentTextJoined}\n</story_so_far>` : '';
+  const useAssistantStory = settings.assistantContinuationMode !== false && Boolean(recentTextJoined);
+  const storySoFarBlock = !useAssistantStory && recentTextJoined ? `<story_so_far>\n${recentTextJoined}\n</story_so_far>` : '';
 
-  const planParts = [`<current_chapter_plan>\n当前章节：${chapter.title}`];
-  if (chapter.outline?.trim()) planParts.push(`本章整体细纲：\n${chapter.outline.trim()}`);
-  if (chapter.nextBeat?.trim()) planParts.push(`本段具体剧情走向指令：\n${chapter.nextBeat.trim()}`);
-  planParts.push(`</current_chapter_plan>`);
-  const wordRule = targetWords > 0 ? `目标篇幅约 ${targetWords} 字左右，` : '';
-  const taskBlock = `<writing_task>\n请紧接 <story_so_far> 的末尾（若当前章节尚无正文则直接开启本章开篇），严格贴合既定文风锚点、术语规范、伏笔状态与 <current_chapter_plan> 推进剧情续写小说正文。${wordRule}不要重复前文最后一句，直接输出续写的正文段落。\n</writing_task>`;
-  const currentPlanAndTaskBlock = `${planParts.join('\n')}\n\n${taskBlock}`;
+  const activeBeats = Array.isArray(chapter.beats) ? chapter.beats.filter((b) => !b.done) : [];
+  const wordRule = targetWords > 0 ? `约 ${targetWords} 字` : '';
 
-  // v2.2.0 Prompt Caching 友好分层：全书静态稳定前缀在前，每轮动态命中的设定/唤醒/词表/伏笔在后
+  // v3.0：当用户酒馆预设接管时，指令层保持极简、零说教，完全把文笔与叙事主导权交给用户的酒馆预设
+  let currentPlanAndTaskBlock = '';
+  if (presetTakingOver) {
+    const dirLines = [`当前章节：${chapter.title}`];
+    if (chapter.outline?.trim()) dirLines.push(`本章细纲：${chapter.outline.trim()}`);
+    if (chapter.nextBeat?.trim()) {
+      dirLines.push(`接下来要写的情节节拍：${chapter.nextBeat.trim()}`);
+    } else if (activeBeats.length > 0) {
+      dirLines.push(`接下来要写的情节节拍：${activeBeats[0].text}`);
+    }
+    dirLines.push(
+      useAssistantStory
+        ? `请直接紧接上文末尾继续写小说正文${wordRule ? `（${wordRule}）` : ''}，不要重复前文最后一句。`
+        : `请直接开始撰写本章正文${wordRule ? `（${wordRule}）` : ''}。`
+    );
+    currentPlanAndTaskBlock = dirLines.join('\n');
+  } else {
+    const planParts = [`<current_chapter_plan>\n当前章节：${chapter.title}`];
+    if (chapter.outline?.trim()) planParts.push(`本章整体细纲：\n${chapter.outline.trim()}`);
+    if (chapter.nextBeat?.trim()) planParts.push(`本段具体剧情走向指令：\n${chapter.nextBeat.trim()}`);
+    else if (activeBeats.length > 0) planParts.push(`当前推进节拍：\n${activeBeats[0].text}`);
+    planParts.push(`</current_chapter_plan>`);
+    const taskBlock = `<writing_task>\n请紧接前文自然推进续写小说正文${wordRule ? `（目标篇幅${wordRule}）` : ''}。不要重复前文最后一句，直接输出正文。\n</writing_task>`;
+    currentPlanAndTaskBlock = `${planParts.join('\n')}\n\n${taskBlock}`;
+  }
+
+  // Prompt Caching 友好分层：全书静态稳定前缀在前，每轮动态命中的设定/人物状态/唤醒/词表/伏笔在后
   const stablePrefixParts = [
     bookInfoBlock,
     stableWorldCharBlock,
@@ -384,6 +408,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   ].filter(Boolean);
 
   const dynamicContextParts = [
+    characterCardsBlock,
     dynamicWiBlock,
     dynamicMemoryWrapBlock,
     glossaryPromptBlock,
@@ -395,12 +420,13 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const promptSegments = {
     backgroundBlock: backgroundParts.join('\n\n'),
     recentProseBlock: storySoFarBlock,
+    storyAssistantBlock: useAssistantStory ? recentTextJoined : '',
     taskBlock: currentPlanAndTaskBlock,
   };
 
   const promptBlocks = [
     ...backgroundParts,
-    storySoFarBlock,
+    recentTextJoined ? `<story_so_far>\n${recentTextJoined}\n</story_so_far>` : '',
     currentPlanAndTaskBlock,
   ].filter(Boolean);
 
@@ -479,6 +505,7 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
   const charContext = collectCharacterContext();
   const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 2600, preloadedWI, book);
   const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
+  const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 8);
 
   const baseSys = presetTakingOver ? '' : settings.defaultSystemPrompt || DEFAULT_SYSTEM_PROMPT;
 
@@ -534,6 +561,7 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
     stableWorldCharBlock,
     archivedVolumeWrapBlock,
     promptVoiceSampleBlock,
+    characterCardsBlock,
     dynamicWiBlock,
     dynamicMemoryWrapBlock,
     glossaryPromptBlock,
@@ -587,6 +615,67 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
   };
 
   return { systemPrompt, prompt: promptBlocks.join('\n\n'), promptSegments, presetPayload, inspectorMeta };
+}
+
+/**
+ * v3.0 光标处原地插写请求：携带光标前后上下文，精准生成夹在两段之间的过渡或扩写正文
+ */
+export async function buildInlineInsertRequest(book, chapter, cursorPos, instruction = '', targetWords = 350) {
+  const ctx = getSTContext();
+  const settings = getSettings();
+  const fullText = String(chapter.content || '');
+  const safePos = Math.max(0, Math.min(Number(cursorPos) || 0, fullText.length));
+  const beforeCursor = fullText.slice(Math.max(0, safePos - 1400), safePos);
+  const afterCursor = fullText.slice(safePos, Math.min(fullText.length, safePos + 700));
+
+  const preloadedWI = await loadAllAvailableWorldEntryBuckets(book);
+  const presetPayload = collectBorrowedPresetPayload({
+    ctx,
+    settings,
+    book,
+    taskType: 'continue',
+  });
+  const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
+  const { systemVoiceBlock, promptVoiceSampleBlock } = collectVoiceAnchorBlocks(book, {
+    suppressDefaultBoilerplate: presetTakingOver,
+  });
+
+  const scanSeed = [book.globalSynopsis, chapter.title, chapter.outline, beforeCursor.slice(-800), afterCursor.slice(0, 400), instruction].join('\n');
+  const charContext = collectCharacterContext();
+  const { wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 2000, preloadedWI, book);
+  const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
+  const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 8);
+
+  const baseSys = presetTakingOver ? '' : settings.defaultSystemPrompt || DEFAULT_SYSTEM_PROMPT;
+  const systemPrompt = [baseSys, systemVoiceBlock].filter(Boolean).join('\n').trim();
+
+  const backgroundParts = [
+    `<book_context>\n书名：《${book.bookTitle || '未命名小说'}》 · 当前章节：${chapter.title}${book.globalSynopsis?.trim() ? `\n总纲：${book.globalSynopsis.trim().slice(0, 600)}` : ''}\n</book_context>`,
+    charContext || wiReport.stableWiContext ? `<world_and_characters>\n${[charContext, wiReport.stableWiContext].filter(Boolean).join('\n\n')}\n</world_and_characters>` : '',
+    promptVoiceSampleBlock,
+    characterCardsBlock,
+    wiReport.dynamicWiContext ? `<scene_triggered_world_info>\n${wiReport.dynamicWiContext}\n</scene_triggered_world_info>` : '',
+    glossaryPromptBlock,
+  ].filter(Boolean);
+
+  const recentParts = [
+    beforeCursor.trim() ? `<before_cursor>\n${beforeCursor}\n</before_cursor>` : '',
+    afterCursor.trim() ? `<after_cursor>\n${afterCursor}\n</after_cursor>` : '',
+  ].filter(Boolean);
+
+  const wordHint = Number(targetWords) > 0 ? `约 ${Number(targetWords)} 字，` : '';
+  const taskBlock = `<inline_insert_task>\n请在 <before_cursor> 与 <after_cursor> 之间的光标处插入一段自然衔接的新正文（${wordHint}要求：${
+    instruction?.trim() || '自然补充细节、环境氛围或人物心理过渡，承前启后'
+  }）。\n严禁重复输出 <before_cursor> 或 <after_cursor> 的已有内容，直接输出插入的新增正文。\n</inline_insert_task>`;
+
+  const promptSegments = {
+    backgroundBlock: backgroundParts.join('\n\n'),
+    recentProseBlock: recentParts.join('\n\n'),
+    taskBlock,
+  };
+  const prompt = [...backgroundParts, ...recentParts, taskBlock].filter(Boolean).join('\n\n');
+
+  return { systemPrompt, prompt, promptSegments, presetPayload };
 }
 
 export async function computeCurrentInspectorReport() {

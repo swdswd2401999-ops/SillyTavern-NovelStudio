@@ -33,7 +33,7 @@ test('validateImportableFile 放行常见文本/JSON/无后缀移动端文件，
 });
 
 test('所有文件上传控件均使用防酒馆隐藏的离屏类且不设易在移动端置灰的纯后缀 accept', () => {
-  const src = fs.readFileSync(path.join(ROOT_DIR, 'center-modals.js'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'studio-modals.js'), 'utf8');
   const fileInputs = [...src.matchAll(/<input\b[^>]*type="file"[^>]*>/g)].map((m) => m[0]);
 
   assert.equal(fileInputs.length, 4, `应检测到 4 处文件上传 input，实际 ${fileInputs.length}`);
