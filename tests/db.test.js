@@ -13,6 +13,7 @@ import {
   dbSaveAsset,
   dbGetAsset,
   dbDeleteAsset,
+  summarizeBookMeta,
   getChunkStoreStatsForTest,
   __resetDbForTest,
 } from '../db.js';
@@ -277,4 +278,17 @@ test('内容哈希去重快照透明水合与单事务原子孤儿块 GC', async
   const stats = getChunkStoreStatsForTest();
   assert.equal(stats.uniqueChunkCount, 0);
   assert.equal(stats.fallbackBookCount, 0, 'IndexedDB 模式下不应在内存 fallback 中留存整本书副本');
+});
+
+test('summarizeBookMeta 绝不因过期的 book._cachedTotalWords 返回错误 0 字（如导入新书替换 chapters 后）', () => {
+  const prose = '十步杀一人，千里不留行。';
+  const importedBook = {
+    bookId: 'b_imp_1',
+    bookTitle: '导入新书',
+    volumes: [{ id: 'v1', title: '第一卷' }],
+    chapters: [{ id: 'c1', volumeId: 'v1', title: '第1章', content: prose, _cachedWords: prose.length }],
+    _cachedTotalWords: 0, // 模拟 createDefaultBook 后直接替换 chapters 但尚未同步 _cachedTotalWords 的场景
+  };
+  const meta = summarizeBookMeta(importedBook);
+  assert.equal(meta.totalWords, prose.length, 'summarizeBookMeta 应以章节级字数汇总为准，绝不返回过期 0 字');
 });

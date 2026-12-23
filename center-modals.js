@@ -14,6 +14,7 @@ import {
   escapeHtml,
   validateImportableFile,
   decodeFileSmart,
+  copyTextToClipboard,
   triggerBrowserDownload,
 } from './utils.js';
 
@@ -150,6 +151,7 @@ export function registerWorkspaceActions(actions = {}) {
     setGeneratingUI: (...a) => workspaceActions.setGeneratingUI?.(...a),
     switchActiveChapter: (...a) => workspaceActions.switchActiveChapter?.(...a),
     updateTopNavStatusIndicators: (...a) => workspaceActions.updateTopNavStatusIndicators?.(...a),
+    updateCommandDockModeUI: (...a) => workspaceActions.updateCommandDockModeUI?.(...a),
   });
 }
 
@@ -2547,8 +2549,21 @@ function populateImportVolumeSelect() {
   ].join('');
 }
 
+function clearImportWorkspaceBuffer() {
+  runtimeState.importBufferText = '';
+  runtimeState.importFileName = '';
+  const rawArea = document.getElementById('ns-import-raw-textarea');
+  if (rawArea) rawArea.value = '';
+  const nameEl = document.getElementById('ns-import-file-name');
+  if (nameEl) {
+    nameEl.textContent = '未选择文件（点击按钮或将小说文件拖放到此处）';
+    nameEl.style.color = '';
+  }
+}
+
 function refreshImportPreview() {
-  const rawInput = document.getElementById('ns-import-raw-textarea')?.value || runtimeState.importBufferText || '';
+  const rawArea = document.getElementById('ns-import-raw-textarea');
+  const rawInput = rawArea ? rawArea.value : runtimeState.importBufferText || '';
   const strategy = document.getElementById('ns-import-strategy')?.value || 'regex_cn';
   const param = document.getElementById('ns-import-param-input')?.value || '';
   const summaryEl = document.getElementById('ns-import-preview-summary');
@@ -2602,6 +2617,7 @@ async function applyImportResult(asNewBookOnShelf = false) {
     await dbSaveBook(importedBook);
     await dbCreateSnapshot(importedBook, '工程导入初始快照', getSettings().maxSnapshotsPerBook);
     await switchBookFromShelf(importedBook.bookId);
+    clearImportWorkspaceBuffer();
     closeCenterModal();
     notify('success', `已导入小说工程《${importedBook.bookTitle}》`);
     return;
@@ -2623,9 +2639,11 @@ async function applyImportResult(asNewBookOnShelf = false) {
     const volId = newBook.volumes[0].id;
     newBook.chapters = previewResult.map((c, i) => createEmptyChapter(i + 1, c, volId));
     newBook.activeChapterId = newBook.chapters[0].id;
+    recomputeBookWordCache(newBook);
     await dbSaveBook(newBook);
     await dbCreateSnapshot(newBook, '长文导入建书快照', getSettings().maxSnapshotsPerBook);
     await switchBookFromShelf(newBook.bookId);
+    clearImportWorkspaceBuffer();
     closeCenterModal();
     notify('success', `已作为新书《${newBook.bookTitle}》上架（共 ${newBook.chapters.length} 章）`);
     return;
@@ -2649,9 +2667,11 @@ async function applyImportResult(asNewBookOnShelf = false) {
     book.chapters.push(...assigned);
   }
   reorderBookChaptersByVolumes(book);
+  recomputeBookWordCache(book);
   runtimeState.activeChapterId = assigned[0].id;
   book.activeChapterId = assigned[0].id;
   saveCurrentBookDebounced();
+  clearImportWorkspaceBuffer();
   closeCenterModal();
   await renderStudioAll();
   notify('success', `已导入 ${assigned.length} 章至当前小说`);
@@ -2697,8 +2717,14 @@ export async function createNewBookFlow() {
 
 export function bindCenterModalEvents() {
   document.getElementById('ns-close-center-btn')?.addEventListener('click', closeCenterModal);
-  document.getElementById('ns-center-modal')?.addEventListener('click', (e) => {
-    if (e.target.id === 'ns-center-modal') closeCenterModal();
+  let backdropMouseDown = false;
+  const modalBackdrop = document.getElementById('ns-center-modal');
+  modalBackdrop?.addEventListener('mousedown', (e) => {
+    backdropMouseDown = e.target.id === 'ns-center-modal';
+  });
+  modalBackdrop?.addEventListener('click', (e) => {
+    if (backdropMouseDown && e.target.id === 'ns-center-modal') closeCenterModal();
+    backdropMouseDown = false;
   });
   document.querySelectorAll('[data-center-tab]').forEach((tabBtn) => {
     tabBtn.addEventListener('click', () => openCenterModal(tabBtn.dataset.centerTab));
@@ -3159,7 +3185,9 @@ export function bindCenterModalEvents() {
     const sampleSlice = ch.content.trim().slice(0, 4000);
     const sampleTa = document.getElementById('ns-voice-sample-textarea');
     if (sampleTa) sampleTa.value = sampleSlice;
-    getCurrentBook().voiceProfile.sourceSample = sampleSlice;
+    const book = getCurrentBook();
+    if (!book.voiceProfile) book.voiceProfile = createDefaultVoiceProfile();
+    book.voiceProfile.sourceSample = sampleSlice;
     saveCurrentBookDebounced();
     notify('info', `已从「${ch.title}」采样 ${countWords(sampleSlice)} 字`);
   });
@@ -3176,7 +3204,9 @@ export function bindCenterModalEvents() {
       const decoded = (await decodeFileSmart(file)).trim().slice(0, 6000);
       const sampleTa = document.getElementById('ns-voice-sample-textarea');
       if (sampleTa) sampleTa.value = decoded;
-      getCurrentBook().voiceProfile.sourceSample = decoded;
+      const book = getCurrentBook();
+      if (!book.voiceProfile) book.voiceProfile = createDefaultVoiceProfile();
+      book.voiceProfile.sourceSample = decoded;
       saveCurrentBookDebounced();
       notify('info', `已载入样章文件（截取前 ${countWords(decoded)} 字）`);
     } catch (err) {
@@ -3186,7 +3216,9 @@ export function bindCenterModalEvents() {
     }
   });
   document.getElementById('ns-voice-sample-textarea')?.addEventListener('input', (e) => {
-    getCurrentBook().voiceProfile.sourceSample = e.target.value;
+    const book = getCurrentBook();
+    if (!book.voiceProfile) book.voiceProfile = createDefaultVoiceProfile();
+    book.voiceProfile.sourceSample = e.target.value;
     saveCurrentBookDebounced();
   });
   document.getElementById('ns-voice-analysis-textarea')?.addEventListener('input', (e) => {
@@ -3258,8 +3290,9 @@ export function bindCenterModalEvents() {
     const dump = (rep.messages || [])
       .map((m, idx) => `=== #${idx + 1} [${String(m.role || 'user').toUpperCase()}] ===\n${m.content || ''}`)
       .join('\n\n');
-    await navigator.clipboard.writeText(dump);
-    notify('success', `已复制完整消息栈（共 ${rep.messageCount} 条消息）至剪贴板`);
+    const ok = await copyTextToClipboard(dump);
+    if (ok) notify('success', `已复制完整消息栈（共 ${rep.messageCount} 条消息）至剪贴板`);
+    else notify('warning', '当前浏览器拦截了剪贴板写入，请在「最终消息栈」视图中手动选中复制');
   });
   document.getElementById('ns-insp-recall-cb')?.addEventListener('change', async (e) => {
     const settings = getSettings();
@@ -3380,9 +3413,28 @@ export function bindCenterModalEvents() {
       e.target.value = '';
     }
   });
-  document.getElementById('ns-import-raw-textarea')?.addEventListener('input', refreshImportPreview);
+  let importPreviewDebounceTimer = null;
+  const scheduleImportPreview = () => {
+    clearTimeout(importPreviewDebounceTimer);
+    importPreviewDebounceTimer = setTimeout(() => {
+      importPreviewDebounceTimer = null;
+      refreshImportPreview();
+    }, 220);
+  };
+  document.getElementById('ns-import-raw-textarea')?.addEventListener('input', (e) => {
+    runtimeState.importBufferText = e.target.value;
+    if (!e.target.value.trim()) {
+      runtimeState.importFileName = '';
+      const nameEl = document.getElementById('ns-import-file-name');
+      if (nameEl) {
+        nameEl.textContent = '未选择文件（点击按钮或将小说文件拖放到此处）';
+        nameEl.style.color = '';
+      }
+    }
+    scheduleImportPreview();
+  });
   document.getElementById('ns-import-strategy')?.addEventListener('change', refreshImportPreview);
-  document.getElementById('ns-import-param-input')?.addEventListener('input', refreshImportPreview);
+  document.getElementById('ns-import-param-input')?.addEventListener('input', scheduleImportPreview);
   document.getElementById('ns-import-append-btn')?.addEventListener('click', () => applyImportResult(false));
   document.getElementById('ns-import-newbook-btn')?.addEventListener('click', () => applyImportResult(true));
 
@@ -3391,8 +3443,9 @@ export function bindCenterModalEvents() {
   );
   document.getElementById('ns-export-copy-btn')?.addEventListener('click', async () => {
     const { output } = refreshExportPreview();
-    await navigator.clipboard.writeText(output);
-    notify('success', '已复制导出文本到剪贴板');
+    const ok = await copyTextToClipboard(output);
+    if (ok) notify('success', '已复制导出文本到剪贴板');
+    else notify('warning', '当前浏览器拦截了剪贴板写入，请直接点击「下载导出文件」或在预览框手动复制');
   });
   document.getElementById('ns-export-download-btn')?.addEventListener('click', () => {
     const book = getCurrentBook();

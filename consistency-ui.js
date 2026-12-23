@@ -38,6 +38,7 @@ import {
   normalizeBookGlossary,
   seedGlossaryFromWorldInfoEntries,
   evaluateRuleHitsAcrossBook,
+  findFirstProtectedVariantOffset,
   scanBookConsistencyLocal,
   buildConsistencyAuditBatches,
   mergeConsistencyFindings,
@@ -54,6 +55,7 @@ const uiHooks = {
   setGeneratingUI: null,
   switchActiveChapter: null,
   updateTopNavStatusIndicators: null,
+  updateCommandDockModeUI: null,
 };
 
 export function registerConsistencyUIHooks(hooks = {}) {
@@ -65,6 +67,7 @@ const renderStudioAll = (...a) => uiHooks.renderStudioAll?.(...a);
 const setGeneratingUI = (...a) => uiHooks.setGeneratingUI?.(...a);
 const switchActiveChapter = (...a) => uiHooks.switchActiveChapter?.(...a);
 const updateTopNavStatusIndicators = (...a) => uiHooks.updateTopNavStatusIndicators?.(...a);
+const updateCommandDockModeUI = (...a) => uiHooks.updateCommandDockModeUI?.(...a);
 
 export function switchConsistencySubMode(mode = 'scan') {
   runtimeState.consistencySubMode = mode === 'glossary' ? 'glossary' : 'scan';
@@ -588,17 +591,25 @@ export function renderConsistencyFindingsList() {
       const editor = document.getElementById('ns-editor-textarea');
       if (editor && f && Array.isArray(f.variants)) {
         const text = editor.value || '';
-        for (const v of f.variants) {
-          const pos = text.indexOf(v);
-          if (pos !== -1) {
-            editor.focus();
-            editor.setSelectionRange(pos, pos + v.length);
-            const ratio = text.length > 0 ? pos / text.length : 0;
-            editor.scrollTop = Math.max(0, Math.floor(editor.scrollHeight * ratio - 120));
-            runtimeState.selection = { chapterId: chId, start: pos, end: pos + v.length, text: v };
-            updateCommandDockModeUI();
-            break;
-          }
+        const book = getCurrentBook();
+        const protectedTerms = [
+          f.canonical,
+          ...(f.aliasesAllowed || []),
+          ...(book.glossary || []).flatMap((g) => [g.canonical, ...(g.aliasesAllowed || [])]),
+        ].filter(Boolean);
+        const hit = findFirstProtectedVariantOffset(text, f.variants, protectedTerms);
+        if (hit) {
+          editor.focus();
+          editor.setSelectionRange(hit.offset, hit.offset + hit.length);
+          const ratio = text.length > 0 ? hit.offset / text.length : 0;
+          editor.scrollTop = Math.max(0, Math.floor(editor.scrollHeight * ratio - 120));
+          runtimeState.selection = {
+            chapterId: chId,
+            start: hit.offset,
+            end: hit.offset + hit.length,
+            text: hit.matched,
+          };
+          updateCommandDockModeUI();
         }
       }
     });

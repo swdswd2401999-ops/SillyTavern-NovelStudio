@@ -301,13 +301,10 @@ export function summarizeBookMeta(book) {
         book?.voiceProfile?.representativeExcerpt?.trim() ||
         book?.styleGuide?.trim())
   );
-  const totalWords =
-    typeof book?._cachedTotalWords === 'number'
-      ? book._cachedTotalWords
-      : chapters.reduce(
-          (sum, c) => sum + (typeof c._cachedWords === 'number' ? c._cachedWords : countPlainWords(c.content)),
-          0
-        );
+  const totalWords = chapters.reduce(
+    (sum, c) => sum + (typeof c._cachedWords === 'number' ? c._cachedWords : countPlainWords(c.content)),
+    0
+  );
   return {
     bookId: book.bookId,
     bookTitle: book.bookTitle || '未命名小说',

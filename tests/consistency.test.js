@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   replaceVariantsSafely,
+  findFirstProtectedVariantOffset,
   detectHeuristicTermDrifts,
   buildConsistencyAuditBatches,
   mergeConsistencyFindings,
@@ -125,4 +126,12 @@ test('长篇一致性 AI 巡检分批滚动采样与跨批结果去重合并', (
   assert.deepEqual(merged[0].variants.sort(), ['沈轻舟', '沈青洲'].sort());
   assert.equal(merged[0].chapterHits.length, 2);
   assert.equal(merged[0].totalHits, 3);
+});
+
+test('findFirstProtectedVariantOffset 跳过受保护标准词，精准定位真实误写偏移量', () => {
+  const text = '卡特琳娜见到了卡特琳夫人，但账本里却误写成了卡特琳。';
+  const hit = findFirstProtectedVariantOffset(text, ['卡特琳'], ['卡特琳娜', '卡特琳夫人']);
+  assert.ok(hit, '应定位到真实的误写出现处');
+  assert.equal(text.slice(hit.offset, hit.offset + hit.length), '卡特琳');
+  assert.equal(hit.offset, text.lastIndexOf('卡特琳'), '必须跳过前两处受保护标准词与别称，定位到末尾真正的误写');
 });

@@ -1330,6 +1330,8 @@ function setGeneratingUI(busy, statusMsg = '') {
   updateUndoButtonUI();
 }
 
+let lastBatchSummaryError = '';
+
 async function handleGenerateChapterSummary(targetChapterId = null, silent = false) {
   if (runtimeState.isGenerating && !runtimeState.isBatchSummarizing) return false;
   const book = getCurrentBook();
@@ -1350,6 +1352,7 @@ async function handleGenerateChapterSummary(targetChapterId = null, silent = fal
     const req = buildChapterSummaryRequest(book, chapter);
     const summaryText = await callTavernLLM(req, 'summary');
     if (!summaryText) {
+      lastBatchSummaryError = '模型返回摘要为空';
       if (!silent) notify('warning', '模型返回的摘要为空');
       return false;
     }
@@ -1363,13 +1366,14 @@ async function handleGenerateChapterSummary(targetChapterId = null, silent = fal
       const sumInput = document.getElementById('ns-chapter-summary');
       if (sumInput) sumInput.value = summaryText;
     }
-    renderChapterList(book);
+    patchActiveChapterListMeta(book, chapter);
     updateWordStatsUI(book);
 
     if (!silent) notify('success', `已生成「${chapter.title}」记忆摘要（${countWords(summaryText)} 字）`);
     return true;
   } catch (err) {
-    if (!silent) notify('error', err.message || '提炼章节摘要失败');
+    lastBatchSummaryError = err?.message || '提炼章节摘要失败';
+    if (!silent) notify('error', lastBatchSummaryError);
     return false;
   } finally {
     if (!runtimeState.isBatchSummarizing) setGeneratingUI(false, '');
@@ -1402,19 +1406,22 @@ async function handleBatchGenerateSummaries(scope = 'prior') {
 
   runtimeState.isBatchSummarizing = true;
   runtimeState.cancelBatchRequested = false;
+  lastBatchSummaryError = '';
   setGeneratingUI(true, `[${routeInfo.badgeText}] 准备批量提炼 ${targets.length} 章记忆摘要...`);
 
   let doneCount = 0;
+  let failCount = 0;
   try {
     for (let i = 0; i < targets.length; i++) {
       if (runtimeState.cancelBatchRequested) {
-        notify('info', `已停止批量提炼（完成 ${doneCount}/${targets.length} 章）`);
+        notify('info', `已停止批量提炼（完成 ${doneCount}/${targets.length} 章${failCount > 0 ? `，失败 ${failCount} 章` : ''}）`);
         break;
       }
       const ch = targets[i];
       setGeneratingUI(true, `[${routeInfo.badgeText}] 批量提炼 (${i + 1}/${targets.length})：${ch.title}...`);
       const ok = await handleGenerateChapterSummary(ch.id, true);
       if (ok) doneCount++;
+      else failCount++;
       if (
         !document.getElementById('ns-center-modal')?.classList.contains('ns-hidden') &&
         runtimeState.activeCenterTab === 'memory'
@@ -1422,7 +1429,15 @@ async function handleBatchGenerateSummaries(scope = 'prior') {
         renderMemoryTimelineModal();
       }
     }
-    if (!runtimeState.cancelBatchRequested) notify('success', `批量提炼完成，共新增 ${doneCount} 章记忆摘要`);
+    if (!runtimeState.cancelBatchRequested) {
+      if (doneCount === 0 && failCount > 0) {
+        notify('error', `批量提炼失败（共 ${failCount} 章未生成）：${lastBatchSummaryError || '请检查模型连接'}`);
+      } else if (failCount > 0) {
+        notify('warning', `批量提炼部分完成：成功 ${doneCount} 章，失败 ${failCount} 章（${lastBatchSummaryError || '部分请求异常'}）`);
+      } else {
+        notify('success', `批量提炼完成，共新增 ${doneCount} 章记忆摘要`);
+      }
+    }
   } finally {
     runtimeState.isBatchSummarizing = false;
     runtimeState.cancelBatchRequested = false;

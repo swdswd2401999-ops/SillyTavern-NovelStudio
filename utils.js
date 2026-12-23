@@ -162,6 +162,47 @@ export async function decodeFileSmart(file) {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 }
 
+export async function copyTextToClipboard(text, envOverride = null) {
+  const str = String(text ?? '');
+  const clipboard =
+    envOverride && Object.hasOwn(envOverride, 'clipboard')
+      ? envOverride.clipboard
+      : globalThis.navigator?.clipboard;
+
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(str);
+      return true;
+    } catch {
+      // 非安全上下文或权限受限时降级至 execCommand
+    }
+  }
+
+  const doc = globalThis.document;
+  if (!doc || !doc.body || typeof doc.createElement !== 'function') {
+    return false;
+  }
+
+  const ta = doc.createElement('textarea');
+  ta.value = str;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '-9999px';
+  ta.style.opacity = '0';
+  doc.body.appendChild(ta);
+  try {
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange?.(0, str.length);
+    return Boolean(doc.execCommand?.('copy'));
+  } catch {
+    return false;
+  } finally {
+    doc.body.removeChild(ta);
+  }
+}
+
 export function triggerBrowserDownload(filename, content, mime = 'text/plain;charset=utf-8') {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);

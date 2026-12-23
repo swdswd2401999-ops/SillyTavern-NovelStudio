@@ -229,6 +229,32 @@ export function findProtectedVariantOccurrences(text, variants, protectedTerms =
 }
 
 /**
+ * 跳过所有受保护的标准名与合法别称，定位正文中第一处真正需要修正的误写变体字符偏移量
+ */
+export function findFirstProtectedVariantOffset(text, variants, protectedTerms = []) {
+  const src = String(text ?? '');
+  if (!src) return null;
+
+  const variantMap = new Map();
+  for (const v of parseTermListInput(variants)) {
+    variantMap.set(v, { canonical: '__CHECK__', ruleId: v });
+  }
+  const matcher = buildProtectedMatcher(variantMap, protectedTerms);
+  if (!matcher) return null;
+
+  matcher.regex.lastIndex = 0;
+  let m;
+  while ((m = matcher.regex.exec(src)) !== null) {
+    const matchedStr = m[0];
+    const def = matcher.defMap.get(matchedStr);
+    if (!def || def.type === 'protect') continue;
+    if (!checkBoundaryValid(src, m.index, matchedStr.length, def.isAscii)) continue;
+    return { offset: m.index, length: matchedStr.length, matched: matchedStr };
+  }
+  return null;
+}
+
+/**
  * 使用保护罩最长匹配执行单遍安全替换（幂等、防套娃膨胀、防跨规则串联污染）
  */
 export function replaceVariantsSafely(text, rules = [], extraProtectedTerms = []) {

@@ -97,3 +97,49 @@ test('跨模块引用符号均已显式导入（防 ReferenceError 遗漏导入�
 
   assert.deepEqual(missingReport, [], `发现跨模块遗漏导入：\n${missingReport.join('\n')}`);
 });
+
+test('跨模块调用非导出函数均已在本地声明或通过 Hook 注入（防 updateCommandDockModeUI 类 ReferenceError）', () => {
+  const files = listRootJsFiles();
+  const allTopFns = new Map();
+
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), 'utf8');
+    for (const m of src.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g)) {
+      if (!allTopFns.has(m[1])) allTopFns.set(m[1], f);
+    }
+  }
+
+  const undeclared = [];
+  for (const f of files) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), 'utf8');
+    const stripped = src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+      .replace(/'(?:\\.|[^'\\\n])*'/g, '""')
+      .replace(/"(?:\\.|[^"\\\n])*"/g, '""');
+
+    const localDecl = new Set();
+    for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from/g)) {
+      for (const part of m[1].split(',')) {
+        const clean = part.trim().split(/\s+as\s+/).pop().trim();
+        if (clean) localDecl.add(clean);
+      }
+    }
+    for (const m of src.matchAll(/(?:^|\n)\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g)) {
+      localDecl.add(m[1]);
+    }
+    for (const m of src.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/g)) {
+      localDecl.add(m[1]);
+    }
+
+    for (const [fn, origin] of allTopFns.entries()) {
+      if (origin === f || localDecl.has(fn)) continue;
+      const callRx = new RegExp(`(?<![.\\w$])${fn}\\s*\\(`);
+      if (callRx.test(stripped)) {
+        undeclared.push(`${f} 调用了 ${fn}()（定义于 ${origin}）但本地未声明或注入`);
+      }
+    }
+  }
+
+  assert.deepEqual(undeclared, [], `发现跨模块未声明函数调用：\n${undeclared.join('\n')}`);
+});

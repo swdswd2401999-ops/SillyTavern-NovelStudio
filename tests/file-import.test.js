@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { validateImportableFile } from '../utils.js';
+import { validateImportableFile, copyTextToClipboard } from '../utils.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -54,5 +54,39 @@ test('所有文件上传控件均使用防酒馆隐藏的离屏类且不设易�
       /\baccept="/i,
       `文件控件不应使用易在安卓/iOS 把 .txt/.md/.json 置灰的 accept 属性（应改由 JS 校验）：${tag}`
     );
+  }
+});
+
+test('copyTextToClipboard 在非 HTTPS 局域网无 navigator.clipboard 时优雅降级 execCommand，且永不抛未捕获异常', async () => {
+  const origDoc = globalThis.document;
+  let copiedValue = '';
+  globalThis.document = {
+    body: {
+      appendChild(el) {
+        copiedValue = el.value;
+      },
+      removeChild() {},
+    },
+    createElement() {
+      return {
+        value: '',
+        style: {},
+        setAttribute() {},
+        focus() {},
+        select() {},
+        setSelectionRange() {},
+      };
+    },
+    execCommand(cmd) {
+      return cmd === 'copy';
+    },
+  };
+  try {
+    // 强制模拟非安全上下文（navigator.clipboard 不可用）
+    const ok = await copyTextToClipboard('测试复制全文内容', { clipboard: null });
+    assert.equal(ok, true);
+    assert.equal(copiedValue, '测试复制全文内容');
+  } finally {
+    globalThis.document = origDoc;
   }
 });
