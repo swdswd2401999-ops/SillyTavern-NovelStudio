@@ -10,6 +10,7 @@ import {
   uid,
   countWords,
   escapeHtml,
+  validateImportableFile,
   decodeFileSmart,
   triggerBrowserDownload,
 } from './utils.js';
@@ -981,6 +982,12 @@ export function bindConsistencyModalEvents() {
   document.getElementById('ns-glossary-import-file')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const check = validateImportableFile(file, 'json');
+    if (!check.ok) {
+      notify('warning', check.reason);
+      e.target.value = '';
+      return;
+    }
     try {
       const raw = await decodeFileSmart(file);
       const parsed = JSON.parse(raw);

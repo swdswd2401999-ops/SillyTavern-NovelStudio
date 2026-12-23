@@ -12,6 +12,7 @@ import {
   formatWordCount,
   formatTime,
   escapeHtml,
+  validateImportableFile,
   decodeFileSmart,
   triggerBrowserDownload,
 } from './utils.js';
@@ -365,7 +366,7 @@ export function buildCenterModalElement() {
                     <button id="ns-glossary-export-btn" class="ns-text-link" type="button">导出词表 JSON</button>
                     <label class="ns-text-link" style="cursor:pointer; margin:0;">
                       导入词表 JSON
-                      <input id="ns-glossary-import-file" type="file" accept=".json" style="display:none;" />
+                      <input id="ns-glossary-import-file" class="ns-sr-file-input" type="file" />
                     </label>
                   </div>
                 </div>
@@ -415,7 +416,7 @@ export function buildCenterModalElement() {
                   <button id="ns-voice-sample-cur-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">采样当前章</button>
                   <label class="ns-btn ns-btn-subtle ns-btn-sm" style="cursor:pointer; margin:0;">
                     上传样章文件
-                    <input id="ns-voice-file-input" type="file" accept=".txt,.md,.markdown" style="display:none;" />
+                    <input id="ns-voice-file-input" class="ns-sr-file-input" type="file" />
                   </label>
                   <button id="ns-voice-run-extract-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">提炼文风锚点</button>
                 </div>
@@ -499,8 +500,12 @@ export function buildCenterModalElement() {
 
             <div id="ns-io-import-box" style="display:flex; flex-direction:column; gap:12px;">
               <div>
-                <div class="ns-field-label"><span>选择本地文件 (.txt / .md / .json)</span></div>
-                <input id="ns-import-file-input" class="ns-input" type="file" accept=".txt,.md,.markdown,.json" />
+                <div class="ns-field-label"><span>选择本地文件（支持 .txt / .md / .json，可直接点击或拖拽文件至此）</span></div>
+                <div id="ns-import-dropzone" class="ns-file-dropzone" role="button" tabindex="0">
+                  <button id="ns-import-pick-file-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">选择本地文件</button>
+                  <span id="ns-import-file-name" class="ns-file-dropzone-name">未选择文件（点击按钮或将小说文件拖放到此处）</span>
+                  <input id="ns-import-file-input" class="ns-sr-file-input" type="file" />
+                </div>
               </div>
               <div>
                 <div class="ns-field-label"><span>或直接粘贴小说文本</span></div>
@@ -592,7 +597,7 @@ export function buildCenterModalElement() {
                       <button id="ns-preset-refresh-btn" class="ns-text-link" type="button">刷新列表</button>
                       <label class="ns-text-link" style="cursor:pointer; margin:0;">
                         载入预设或正则 JSON
-                        <input id="ns-preset-file-input" type="file" accept=".json" style="display:none;" />
+                        <input id="ns-preset-file-input" class="ns-sr-file-input" type="file" />
                       </label>
                     </div>
                   </div>
@@ -2608,7 +2613,10 @@ async function applyImportResult(asNewBookOnShelf = false) {
   }
 
   const fileInput = document.getElementById('ns-import-file-input');
-  const fileName = fileInput?.files?.[0]?.name?.replace(/\.(txt|md|markdown|json)$/i, '');
+  const fileName = (runtimeState.importFileName || fileInput?.files?.[0]?.name || '').replace(
+    /\.(txt|md|markdown|json)$/i,
+    ''
+  );
 
   if (asNewBookOnShelf) {
     const newBook = createDefaultBook(fileName || '导入小说', getDefaultBoundWorldName());
@@ -2790,6 +2798,12 @@ export function bindCenterModalEvents() {
   document.getElementById('ns-preset-file-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const check = validateImportableFile(file, 'json');
+    if (!check.ok) {
+      notify('warning', check.reason);
+      e.target.value = '';
+      return;
+    }
     try {
       const rawText = await decodeFileSmart(file);
       const parsed = JSON.parse(rawText);
@@ -3152,6 +3166,12 @@ export function bindCenterModalEvents() {
   document.getElementById('ns-voice-file-input')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const check = validateImportableFile(file, 'novel');
+    if (!check.ok) {
+      notify('warning', check.reason);
+      e.target.value = '';
+      return;
+    }
     try {
       const decoded = (await decodeFileSmart(file)).trim().slice(0, 6000);
       const sampleTa = document.getElementById('ns-voice-sample-textarea');
@@ -3161,6 +3181,8 @@ export function bindCenterModalEvents() {
       notify('info', `已载入样章文件（截取前 ${countWords(decoded)} 字）`);
     } catch (err) {
       notify('error', `读取样章失败：${err.message}`);
+    } finally {
+      e.target.value = '';
     }
   });
   document.getElementById('ns-voice-sample-textarea')?.addEventListener('input', (e) => {
@@ -3290,17 +3312,72 @@ export function bindCenterModalEvents() {
   // 导入与导出面板事件
   document.getElementById('ns-io-seg-import')?.addEventListener('click', () => switchIOSubMode('import'));
   document.getElementById('ns-io-seg-export')?.addEventListener('click', () => switchIOSubMode('export'));
-  document.getElementById('ns-import-file-input')?.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
+
+  const loadNovelImportFile = async (file) => {
     if (!file) return;
+    const check = validateImportableFile(file, 'novel');
+    if (!check.ok) {
+      notify('warning', check.reason);
+      return;
+    }
     try {
       const decoded = await decodeFileSmart(file);
       runtimeState.importBufferText = decoded;
+      runtimeState.importFileName = file.name || '';
       const rawArea = document.getElementById('ns-import-raw-textarea');
       if (rawArea) rawArea.value = decoded;
+      const nameEl = document.getElementById('ns-import-file-name');
+      if (nameEl) {
+        nameEl.textContent = `已载入：${file.name || '本地文件'}（${formatWordCount(countWords(decoded))}）`;
+        nameEl.style.color = 'var(--ns-text-main)';
+      }
       refreshImportPreview();
+      notify('success', `已读取「${file.name || '本地文件'}」`);
     } catch (err) {
       notify('error', `读取文件失败：${err.message}`);
+    }
+  };
+
+  const importFileInput = document.getElementById('ns-import-file-input');
+  const importDropzone = document.getElementById('ns-import-dropzone');
+  const openImportPicker = () => {
+    if (importFileInput) importFileInput.click();
+  };
+
+  document.getElementById('ns-import-pick-file-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openImportPicker();
+  });
+  importDropzone?.addEventListener('click', (e) => {
+    if (e.target === importFileInput) return;
+    openImportPicker();
+  });
+  importDropzone?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openImportPicker();
+    }
+  });
+  importDropzone?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    importDropzone.classList.add('ns-drag-over');
+  });
+  importDropzone?.addEventListener('dragleave', () => {
+    importDropzone.classList.remove('ns-drag-over');
+  });
+  importDropzone?.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    importDropzone.classList.remove('ns-drag-over');
+    const droppedFile = e.dataTransfer?.files?.[0];
+    if (droppedFile) await loadNovelImportFile(droppedFile);
+  });
+
+  importFileInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    try {
+      if (file) await loadNovelImportFile(file);
+    } finally {
+      e.target.value = '';
     }
   });
   document.getElementById('ns-import-raw-textarea')?.addEventListener('input', refreshImportPreview);

@@ -137,6 +137,7 @@ export const runtimeState = {
   undoStack: [],
   redoStack: [],
   importBufferText: '',
+  importFileName: '',
 };
 
 const uiHooks = {

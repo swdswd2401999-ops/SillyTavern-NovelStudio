@@ -121,6 +121,36 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+const BLOCKED_BINARY_EXT_RX =
+  /\.(png|jpe?g|gif|webp|bmp|ico|svg|mp3|wav|ogg|flac|mp4|webm|mov|avi|mkv|pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|exe|dll|apk|ipa|dmg)$/i;
+
+export function validateImportableFile(file, kind = 'novel') {
+  if (!file) {
+    return { ok: false, reason: '未检测到有效文件' };
+  }
+  const name = String(file.name || '').trim();
+  const size = Number(file.size) || 0;
+  const maxBytes = kind === 'json' ? 15 * 1024 * 1024 : 50 * 1024 * 1024;
+  if (size > maxBytes) {
+    return {
+      ok: false,
+      reason: `文件体积过大（超过 ${Math.round(maxBytes / (1024 * 1024))} MB 上限），请拆分后再导入`,
+    };
+  }
+  const binMatch = name.match(BLOCKED_BINARY_EXT_RX);
+  if (binMatch) {
+    const ext = binMatch[1].toLowerCase();
+    return {
+      ok: false,
+      reason:
+        kind === 'json'
+          ? `暂不支持导入 .${ext} 文件，请选择 JSON 文本文件`
+          : `暂不支持直接导入 .${ext} 格式，请先转换为纯文本 .txt 或 .md 文件后再导入`,
+    };
+  }
+  return { ok: true, reason: '' };
+}
+
 export async function decodeFileSmart(file) {
   const buffer = await file.arrayBuffer();
   let text = '';

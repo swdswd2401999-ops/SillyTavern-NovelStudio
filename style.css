@@ -1819,3 +1819,44 @@ mark.ns-search-hit {
   gap: 8px;
   border-top: 1px solid var(--ns-border);
 }
+
+/* ---------------- v2.2.1 防酒馆全局 CSS 隐藏的文件上传控件与拖拽区 ---------------- */
+.ns-sr-file-input {
+  display: block !important;
+  position: fixed !important;
+  left: -9999px !important;
+  top: -9999px !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.ns-file-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--ns-bg-input);
+  border: 1px dashed var(--ns-border-strong);
+  border-radius: var(--ns-radius-sm);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ns-file-dropzone:hover,
+.ns-file-dropzone.ns-drag-over {
+  border-color: var(--ns-accent);
+  background: var(--ns-accent-soft);
+}
+
+.ns-file-dropzone-name {
+  font-size: 12px;
+  color: var(--ns-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 160px;
+}
