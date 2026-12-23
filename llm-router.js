@@ -462,10 +462,14 @@ export async function executeRoutedLLMRequest({
     const targetProfile = profiles.find((p) => p.id === targetProfileId);
 
     if (cmReady && targetProfile && targetProfile.hasApi) {
+      const baseUtilMax = Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
+      const needsLargerJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency'].includes(taskType);
       const defaultMax =
         meta.channel === 'prose'
           ? Math.max(512, Number(settings?.proseMaxTokens) || 4096)
-          : Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
+          : needsLargerJsonBudget
+          ? Math.max(baseUtilMax, 4096)
+          : baseUtilMax;
       const maxTokens = Number(maxTokensOverride) > 0 ? Number(maxTokensOverride) : defaultMax;
 
       const runCMAttempt = async (attemptMessages, attemptPrefill) => {

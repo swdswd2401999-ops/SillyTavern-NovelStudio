@@ -287,3 +287,46 @@ test('从任意章节魔改分叉（What-If）：完整保留 1~N 章，剪除�
   assert.match(req.promptSegments.taskBlock, /张力对峙/);
   assert.match(req.promptSegments.taskBlock, /慢镜特写/);
 });
+
+test('parseChapterIngestResult 容错修复数组缺逗号、中文值内未转义双引号、全角逗号与 max_tokens 截断 JSON', () => {
+  // 场景 1：数组相邻对象之间漏写逗号（Exact repro: Expected ',' or ']' after array element）+ 全角逗号
+  const missingCommaJson = `{
+  "summary": "第二章野味中，主角在林间捕获"野味"并结识猎户。",
+  "outline": "1. 上山设套\\n2. 遇见老猎户",
+  "characters": [
+    { "name": "陈平安", "role": "主角", "state": "背着野兔下山" }
+    { "name": "老猎户", "role": "配角", "state": "在山口烤肉" }
+  ],
+  "threads": [],
+  "worldEntries": [
+    { "category": "物品", "name": "黑铁短弓", "keys": ["短弓"，"黑铁弓"], "constant": false, "content": "猎户常佩的一把旧铁弓。" }
+    { "category": "地点", "name": "青松岭", "keys": ["青松岭"], "constant": false, "content": "镇北多"野味"的山岭。" }
+  ]
+}`;
+  const res1 = parseChapterIngestResult(missingCommaJson);
+  assert.match(res1.summary, /野味/);
+  assert.equal(res1.characters.length, 2);
+  assert.equal(res1.worldEntries.length, 2);
+  assert.ok(res1.worldEntries[0].keys.includes('黑铁弓'));
+
+  // 场景 2：输出因 max_tokens 截断在 worldEntries 最后一个元素中间（外层 ]} 丢失）
+  const truncatedJson = `{
+  "summary": "主角上山捕猎野味，意外发现山洞碑文。",
+  "outline": "1. 上山\\n2. 发现古碑",
+  "characters": [
+    { "name": "主角", "role": "主角", "state": "正在破译碑文" }
+  ],
+  "threads": [
+    { "action": "add", "title": "山洞古碑来历", "note": "刻着上古剑诀残篇" }
+  ],
+  "worldEntries": [
+    { "category": "地点", "name": "野狼沟", "keys": ["野狼沟"], "constant": false, "content": "山脚下一处偏僻幽谷。" },
+    { "category": "物品", "name": "残破古碑", "keys": ["古碑"], "constant": false, "content": "刻着半篇剑诀，尚未写完就被截断`;
+  const res2 = parseChapterIngestResult(truncatedJson);
+  assert.match(res2.summary, /山洞碑文/);
+  assert.equal(res2.characters.length, 1);
+  assert.equal(res2.threads.length, 1);
+  assert.ok(res2.worldEntries.length >= 1);
+  assert.equal(res2.worldEntries[0].name, '野狼沟');
+});
+

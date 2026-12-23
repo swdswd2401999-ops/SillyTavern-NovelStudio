@@ -165,6 +165,10 @@ export function buildChapterIngestRequest(book, chapter, options = {}) {
     );
   }
 
+  ruleLines.push(
+    '严格 JSON 语法：字符串值内部如需引号一律使用中文弯引号「」或『』，严禁在值内部出现未转义英文双引号 "；所有数组元素与字段之间务必使用英文逗号 , 分隔。'
+  );
+
   const systemPrompt =
     '你是专业长篇小说拆书编审与世界观档案整理员。请严格按用户要求的字段输出合法 JSON 对象，信息准确客观、不脑补原文未提及的事实，严禁输出任何 JSON 以外的说明文字。';
 

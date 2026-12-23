@@ -2530,8 +2530,28 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
 
         try {
           const req = buildChapterIngestRequest(book, ch, opts);
-          const raw = await callTavernLLM(req, 'ingest');
-          const parsed = parseChapterIngestResult(raw);
+          let parsed = null;
+          let attemptErr = null;
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            if (st.cancelRequested) break;
+            try {
+              const raw = await callTavernLLM(req, 'ingest');
+              parsed = parseChapterIngestResult(raw);
+              attemptErr = null;
+              break;
+            } catch (e) {
+              attemptErr = e;
+              const isFormatErr = /JSON|SyntaxError|解析|空/i.test(String(e?.message || ''));
+              if (attempt === 1 && isFormatErr && !st.cancelRequested) {
+                st.logs.push({ type: 'info', text: `↻ ${ch.title} 返回格式异常，正在自动重试一次...` });
+                renderIngestProgressUI();
+                continue;
+              }
+              throw e;
+            }
+          }
+          if (attemptErr || !parsed) throw attemptErr || new Error('拆书返回为空');
+
           const res = applyChapterIngestResult(book, ch, parsed, opts, uid);
           await dbSaveBook(book);
           successCount++;

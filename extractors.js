@@ -31,6 +31,303 @@ export function stripReasoningAndFences(rawText) {
   return out.trim();
 }
 
+const VALID_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u']);
+
+function isJsonValueStartChar(ch) {
+  return (
+    ch === '"' ||
+    ch === '{' ||
+    ch === '[' ||
+    ch === '-' ||
+    ch === 't' ||
+    ch === 'f' ||
+    ch === 'n' ||
+    (ch >= '0' && ch <= '9')
+  );
+}
+
+function nextNonWsIndex(str, fromIdx) {
+  let j = fromIdx;
+  while (j < str.length && /\s/.test(str[j])) j++;
+  return j;
+}
+
+/**
+ * 词法与结构级 JSON 修复：
+ * 1. 剥离字符串外的 // 与 /* 注释，修正字符串外的全角逗号/冒号；
+ * 2. 转义字符串内原始换行/制表符、修正非法反斜杠转义、识别并转义中文/对话值内未转义的英文双引号 "；
+ * 3. 自动补齐相邻对象/数组元素/键值对间漏写的英文逗号（如 `}\n    {` 或 `"A" "B"`），并剥离尾随逗号。
+ */
+function repairLLMJsonText(raw) {
+  const len = raw.length;
+  let passA = '';
+  let inStr = false;
+  let pendingBackslash = false;
+
+  for (let i = 0; i < len; i++) {
+    const ch = raw[i];
+
+    if (inStr) {
+      if (pendingBackslash) {
+        pendingBackslash = false;
+        if (VALID_JSON_ESCAPES.has(ch)) {
+          passA += '\\' + ch;
+        } else if (ch === "'") {
+          passA += "'";
+        } else if (ch === '\n') {
+          passA += '\\n';
+        } else if (ch !== '\r') {
+          passA += '\\\\' + ch;
+        }
+        continue;
+      }
+
+      if (ch === '\\') {
+        pendingBackslash = true;
+        continue;
+      }
+      if (ch === '\n') {
+        passA += '\\n';
+        continue;
+      }
+      if (ch === '\r') continue;
+      if (ch === '\t') {
+        passA += '\\t';
+        continue;
+      }
+      if (ch === '"') {
+        const nextIdx = nextNonWsIndex(raw, i + 1);
+        const nextCh = nextIdx < len ? raw[nextIdx] : '';
+        const hasNewlineGap = raw.slice(i + 1, nextIdx).includes('\n');
+
+        let isClosing = false;
+        if (!nextCh || nextCh === '}' || nextCh === ']') {
+          isClosing = true;
+        } else if (nextCh === ':' || nextCh === '：') {
+          const afterColonIdx = nextNonWsIndex(raw, nextIdx + 1);
+          const afterColonCh = afterColonIdx < len ? raw[afterColonIdx] : '';
+          isClosing = !afterColonCh || isJsonValueStartChar(afterColonCh);
+        } else if (nextCh === ',' || nextCh === '，') {
+          const afterCommaIdx = nextNonWsIndex(raw, nextIdx + 1);
+          const afterCommaCh = afterCommaIdx < len ? raw[afterCommaIdx] : '';
+          isClosing = !afterCommaCh || isJsonValueStartChar(afterCommaCh) || afterCommaCh === '}' || afterCommaCh === ']';
+        } else if (hasNewlineGap && (nextCh === '"' || nextCh === '{' || nextCh === '[')) {
+          // 前一行末尾漏写逗号、下一行紧跟新字段/新元素
+          isClosing = true;
+        }
+
+        if (isClosing) {
+          inStr = false;
+          passA += '"';
+        } else {
+          passA += '\\"';
+        }
+        continue;
+      }
+
+      passA += ch;
+      continue;
+    }
+
+    // 字符串外：跳过注释
+    if (ch === '/' && raw[i + 1] === '/') {
+      const nl = raw.indexOf('\n', i + 2);
+      if (nl === -1) break;
+      i = nl - 1;
+      continue;
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inStr = true;
+      passA += '"';
+      continue;
+    }
+    if (ch === '，') {
+      passA += ',';
+      continue;
+    }
+    if (ch === '：') {
+      passA += ':';
+      continue;
+    }
+    passA += ch;
+  }
+
+  // Pass B：在字符串外检测值结束符后直接紧跟下一个值/键起始符（漏逗号）并自动补逗号
+  let passB = '';
+  inStr = false;
+  let escaped = false;
+  let lastTokenEndedValue = false;
+
+  for (let i = 0; i < passA.length; i++) {
+    const ch = passA[i];
+
+    if (inStr) {
+      passB += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+        const nextIdx = nextNonWsIndex(passA, i + 1);
+        const isKey = nextIdx < passA.length && passA[nextIdx] === ':';
+        lastTokenEndedValue = !isKey;
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      passB += ch;
+      continue;
+    }
+
+    if (lastTokenEndedValue && (ch === '{' || ch === '[' || ch === '"' || ch === '-' || (ch >= '0' && ch <= '9') || ch === 't' || ch === 'f' || ch === 'n')) {
+      passB += ', ';
+      lastTokenEndedValue = false;
+    }
+
+    if (ch === '"') {
+      inStr = true;
+      passB += '"';
+      continue;
+    }
+
+    if (ch === '}' || ch === ']') {
+      passB += ch;
+      lastTokenEndedValue = true;
+      continue;
+    }
+
+    if (ch === ',' || ch === ':' || ch === '{' || ch === '[') {
+      passB += ch;
+      lastTokenEndedValue = false;
+      continue;
+    }
+
+    // 读取裸字面量（数字 / true / false / null）
+    const litMatch = passA.slice(i).match(/^(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/);
+    if (litMatch) {
+      passB += litMatch[0];
+      i += litMatch[0].length - 1;
+      lastTokenEndedValue = true;
+      continue;
+    }
+
+    passB += ch;
+    lastTokenEndedValue = false;
+  }
+
+  // Pass C：仅在字符串外剔除尾随逗号（`, }` / `, ]`）
+  let passC = '';
+  inStr = false;
+  escaped = false;
+  for (let i = 0; i < passB.length; i++) {
+    const ch = passB[i];
+    if (inStr) {
+      passC += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      passC += '"';
+      continue;
+    }
+    if (ch === ',') {
+      const nextIdx = nextNonWsIndex(passB, i + 1);
+      if (nextIdx < passB.length && (passB[nextIdx] === '}' || passB[nextIdx] === ']')) {
+        continue;
+      }
+    }
+    passC += ch;
+  }
+
+  return passC;
+}
+
+/**
+ * 截断 JSON 抢救：当模型输出受 max_tokens 截断在字符串或数组中间时，
+ * 回退至最近完整边界并按栈序补齐缺失的闭合括号 `]` / `}`，保住前面全部有效字段。
+ */
+function salvageTruncatedJson(repairedFromStart) {
+  const closeBalanced = (snippet) => {
+    let inStr = false;
+    let escaped = false;
+    const stack = [];
+    for (let i = 0; i < snippet.length; i++) {
+      const ch = snippet[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') stack.push('}');
+      else if (ch === '[') stack.push(']');
+      else if ((ch === '}' || ch === ']') && stack.length && stack[stack.length - 1] === ch) {
+        stack.pop();
+      }
+    }
+
+    let out = snippet;
+    if (inStr) {
+      if (escaped) out = out.slice(0, -1);
+      out += '"';
+    }
+    out = out.replace(/,\s*$/, '');
+    out += stack.reverse().join('');
+    return out;
+  };
+
+  // 1. 先尝试直接闭合当前截断点
+  try {
+    return JSON.parse(closeBalanced(repairedFromStart));
+  } catch {
+    // 继续逐步回退到安全分隔点
+  }
+
+  // 2. 收集字符串外所有逗号、左括号、右括号位置，由后往前逐个回退尝试合法闭合
+  const cutPoints = [];
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < repairedFromStart.length; i++) {
+    const ch = repairedFromStart[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === ',' || ch === '}' || ch === ']' || ch === '{' || ch === '[') {
+      cutPoints.push(ch === ',' ? i : i + 1);
+    }
+  }
+
+  const maxTries = Math.min(cutPoints.length, 40);
+  for (let k = cutPoints.length - 1; k >= cutPoints.length - maxTries; k--) {
+    const cut = cutPoints[k];
+    if (cut <= 1) break;
+    const sub = repairedFromStart.slice(0, cut).replace(/,\s*$/, '');
+    try {
+      return JSON.parse(closeBalanced(sub));
+    } catch {
+      // continue stepping back
+    }
+  }
+  return null;
+}
+
 export function parseRobustLLMJson(rawText, expectedType = 'any') {
   const cleaned = stripReasoningAndFences(rawText);
   if (!cleaned) {
@@ -52,51 +349,44 @@ export function parseRobustLLMJson(rawText, expectedType = 'any') {
   }
 
   const startIdx = cleaned.indexOf(openChar);
-  const endIdx = cleaned.lastIndexOf(closeChar);
-  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+  if (startIdx === -1) {
     throw new Error(`未能在模型输出中找到有效的 JSON ${openChar}...${closeChar} 结构`);
   }
 
-  let candidate = cleaned.slice(startIdx, endIdx + 1);
-  candidate = candidate.replace(/,\s*([}\]])/g, '$1');
+  const endIdx = cleaned.lastIndexOf(closeChar);
+  const fullFromStart = cleaned.slice(startIdx);
+  const slicedCandidate = endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : fullFromStart;
+
+  // Stage 1：严格解析
   try {
-    return JSON.parse(candidate);
+    return JSON.parse(slicedCandidate.replace(/,\s*([}\]])/g, '$1'));
   } catch {
-    let inStr = false;
-    let escaped = false;
-    let repaired = '';
-    for (let i = 0; i < candidate.length; i++) {
-      const ch = candidate[i];
-      if (escaped) {
-        repaired += ch;
-        escaped = false;
-        continue;
-      }
-      if (ch === '\\') {
-        repaired += ch;
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        inStr = !inStr;
-        repaired += ch;
-        continue;
-      }
-      if (inStr && ch === '\n') {
-        repaired += '\\n';
-        continue;
-      }
-      if (inStr && ch === '\r') {
-        continue;
-      }
-      if (inStr && ch === '\t') {
-        repaired += '\\t';
-        continue;
-      }
-      repaired += ch;
-    }
-    return JSON.parse(repaired);
+    // enter Stage 2
   }
+
+  // Stage 2：词法/缺逗号/内部未转义引号/全角符号修复
+  let lastErr = null;
+  const repairedSliced = repairLLMJsonText(slicedCandidate);
+  try {
+    return JSON.parse(repairedSliced);
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Stage 3：若因 max_tokens 截断导致 lastIndexOf(closeChar) 错抓内层括号，基于全量起点执行平衡闭合抢救
+  const repairedFull = repairLLMJsonText(fullFromStart);
+  try {
+    return JSON.parse(repairedFull);
+  } catch {
+    const salvaged = salvageTruncatedJson(repairedFull);
+    if (salvaged !== null) {
+      if (expectedType === 'array' && Array.isArray(salvaged)) return salvaged;
+      if (expectedType === 'object' && salvaged && !Array.isArray(salvaged)) return salvaged;
+      if (expectedType === 'any') return salvaged;
+    }
+  }
+
+  throw lastErr || new Error(`JSON 解析失败，模型未能返回有效 ${openChar}...${closeChar} 结构`);
 }
 
 /* ---------------- 1. 单一文风规范与原句节奏标本（彻底消除双轨重复注入） ---------------- */
