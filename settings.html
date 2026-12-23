@@ -1,0 +1,156 @@
+<div class="novel-studio-settings">
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>Novel Studio · 小说续写与重写工作台 (v2.2.0)</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+      <div class="ns-settings-actions" style="margin: 8px 0 12px 0; display: flex; gap: 8px; flex-wrap: wrap;">
+        <button id="ns-open-studio-settings-btn" class="menu_button" type="button" style="flex: 1;">
+          打开小说工作台
+        </button>
+        <button id="ns-open-inspector-settings-btn" class="menu_button" type="button">
+          上下文透视
+        </button>
+        <button id="ns-open-consistency-settings-btn" class="menu_button" type="button">
+          术语一致性
+        </button>
+        <button id="ns-open-preset-settings-btn" class="menu_button" type="button">
+          预设与正则
+        </button>
+        <button id="ns-open-router-settings-btn" class="menu_button" type="button">
+          模型路由
+        </button>
+      </div>
+
+      <div style="margin: 8px 0 12px 0; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+          <b>分任务模型路由 (Connection Manager)</b>
+          <button id="ns-refresh-profiles-settings-btn" class="menu_button" type="button" style="width:auto; padding:2px 8px; font-size:12px;">刷新列表</button>
+        </div>
+        <div style="margin-bottom: 8px;">
+          <label for="ns-setting-prose-profile">正文创作主通道（定向续写 / 选段与整章改写）</label>
+          <select id="ns-setting-prose-profile" class="text_pole"></select>
+        </div>
+        <div>
+          <label for="ns-setting-utility-profile">后台提炼副通道（摘要 / 归档 / 伏笔 / 术语巡检 / 世界书 / 文风）</label>
+          <select id="ns-setting-utility-profile" class="text_pole"></select>
+        </div>
+      </div>
+
+      <label class="checkbox_label" for="ns-setting-floating-btn">
+        <input id="ns-setting-floating-btn" type="checkbox" />
+        <span>在页面右上角显示「小说工作台」快捷入口</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-enable-streaming">
+        <input id="ns-setting-enable-streaming" type="checkbox" />
+        <span>启用续写与改写实时流式吐字预览（支持推理思考状态实时反馈与中途秒停）</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-enable-preset-bridge">
+        <input id="ns-setting-enable-preset-bridge" type="checkbox" />
+        <span>默认优先复用酒馆预设提示词（自动识别主通道配置档关联预设并隐去内置重复提示词，无预设自动兜底，后台提炼物理隔离）</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-enable-preset-regex">
+        <input id="ns-setting-enable-preset-regex" type="checkbox" />
+        <span>启用酒馆预设正则替换清洗（自动对生成的正文执行去套话与格式清理）</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-inject-glossary">
+        <input id="ns-setting-inject-glossary" type="checkbox" />
+        <span>启用「人物称谓与专有名词标准词表」上下文自动锁定</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-auto-fix-glossary">
+        <input id="ns-setting-auto-fix-glossary" type="checkbox" />
+        <span>续写与改写生成后自动按标准词表纠偏已登记的禁用误写变体</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-follow-chat">
+        <input id="ns-setting-follow-chat" type="checkbox" />
+        <span>切换酒馆聊天存档时自动切换到关联小说（关闭则保持当前选中书籍）</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-include-char">
+        <input id="ns-setting-include-char" type="checkbox" />
+        <span>续写与改写时自动携带当前角色卡设定</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-include-wi">
+        <input id="ns-setting-include-wi" type="checkbox" />
+        <span>自动扫描并注入匹配关键词的世界书（World Info）条目</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-inject-summaries">
+        <input id="ns-setting-inject-summaries" type="checkbox" />
+        <span>启用「分卷归档 + 近期章节」双层记忆自动注入</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-enable-episodic-recall">
+        <input id="ns-setting-enable-episodic-recall" type="checkbox" />
+        <span>启用「跨卷远期高相关旧章记忆」按细纲与登场专名自动唤醒</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-inject-threads">
+        <input id="ns-setting-inject-threads" type="checkbox" />
+        <span>启用「未回收伏笔与活跃剧情线」上下文自动约束</span>
+      </label>
+
+      <label class="checkbox_label" for="ns-setting-strip-think">
+        <input id="ns-setting-strip-think" type="checkbox" />
+        <span>自动剥离推理模型的思考标签（&lt;think&gt;...&lt;/think&gt;）</span>
+      </label>
+
+      <details style="margin-top: 10px; padding: 8px 10px; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;">
+        <summary style="cursor: pointer; font-weight: 500; font-size: 13px;">高级参数与系统提示词模板</summary>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-snapshot-mins">本地自动快照备份间隔（分钟，0 为关闭定时快照）</label>
+          <input id="ns-setting-snapshot-mins" class="text_pole" type="number" min="0" max="60" step="1" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-max-snapshots">单本书最多保留历史快照份数</label>
+          <input id="ns-setting-max-snapshots" class="text_pole" type="number" min="5" max="100" step="5" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-max-summary-chapters">近期章节明细摘要最大携带章数</label>
+          <input id="ns-setting-max-summary-chapters" class="text_pole" type="number" min="0" max="300" step="5" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-max-recall-chapters">单次跨卷自动唤醒早期高相关章节上限</label>
+          <input id="ns-setting-max-recall-chapters" class="text_pole" type="number" min="0" max="10" step="1" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-context-chars">单次携带紧邻前文最大字数</label>
+          <input id="ns-setting-context-chars" class="text_pole" type="number" min="500" max="50000" step="500" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-target-words">默认单次续写目标字数</label>
+          <input id="ns-setting-target-words" class="text_pole" type="number" min="200" max="8000" step="100" />
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-system-prompt">全局小说创作系统提示词（System Prompt）</label>
+          <textarea id="ns-setting-system-prompt" class="text_pole" rows="4" placeholder="定义小说家的基础叙事要求、文风禁忌等..."></textarea>
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-summary-prompt">单章记忆摘要提炼指令模板</label>
+          <textarea id="ns-setting-summary-prompt" class="text_pole" rows="3" placeholder="定义提炼单章摘要时需要保留的核心事件、人物状态与伏笔要求..."></textarea>
+        </div>
+
+        <div style="margin-top: 10px;">
+          <label for="ns-setting-wi-prompt">世界书设定提取附加要求</label>
+          <textarea id="ns-setting-wi-prompt" class="text_pole" rows="3" placeholder="定义提取角色、地点、势力、道具设定时的侧重点与精炼度..."></textarea>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>

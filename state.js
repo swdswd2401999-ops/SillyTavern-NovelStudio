@@ -1,0 +1,1015 @@
+/**
+ * SillyTavern - Novel Studio (v2.1.0)
+ * 状态存储、O(1) 增量字数缓存、单一文风同步、世界书读写与长文分章/导出引擎
+ */
+
+import {
+  MODULE_NAME,
+  DEFAULT_SYSTEM_PROMPT,
+  DEFAULT_SUMMARY_PROMPT,
+  DEFAULT_VOLUME_SUMMARY_PROMPT,
+  DEFAULT_WI_EXTRACT_PROMPT,
+  DEFAULT_CHAPTER_REGEX,
+  getSTContext,
+  uid,
+  countWords,
+} from './utils.js';
+
+import {
+  openNovelDB,
+  dbListBookMetas,
+  dbGetBook,
+  dbSaveBook,
+  dbCreateSnapshot,
+  summarizeBookMeta,
+} from './db.js';
+
+import {
+  DEFAULT_BOILERPLATE_STYLE,
+  resolveUnifiedStyleText,
+} from './extractors.js';
+
+import {
+  PRESET_SOURCE_AUTO,
+  PRESET_SOURCE_LIVE,
+  DEFAULT_PRESET_BRIDGE_CONFIG,
+  normalizePresetBridgeConfig,
+  hydratePresetAssetsFromDB,
+} from './preset-bridge.js';
+
+import { normalizeBookGlossary } from './consistency.js';
+import { normalizeWIOverrides } from './context-engine.js';
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  showFloatingBtn: true,
+  followChatBook: false,
+  includeCharCard: true,
+  includeWorldInfo: true,
+  enableStreaming: true,
+  injectMemorySummaries: true,
+  enableEpisodicRecall: true,
+  maxRecallChapters: 3,
+  injectPlotThreads: true,
+  injectGlossary: true,
+  autoEnforceGlossaryOnProse: true,
+  presetBridge: DEFAULT_PRESET_BRIDGE_CONFIG,
+  proseProfileId: '',
+  utilityProfileId: '',
+  proseMaxTokens: 4096,
+  utilityMaxTokens: 2048,
+  cmIncludePreset: true,
+  strictProfileRouting: false,
+  taskProfileOverrides: {},
+  autoSnapshotMinutes: 3,
+  maxSnapshotsPerBook: 25,
+  maxSummaryChapters: 20,
+  maxSummaryCharsBudget: 6500,
+  stripThinkTags: true,
+  maxContextChars: 6000,
+  targetContinueWords: 1000,
+  studioMode: 'fullscreen',
+  activeBookId: '',
+  defaultSystemPrompt: DEFAULT_SYSTEM_PROMPT,
+  summaryPromptTemplate: DEFAULT_SUMMARY_PROMPT,
+  volumeSummaryPromptTemplate: DEFAULT_VOLUME_SUMMARY_PROMPT,
+  wiExtractPromptTemplate: DEFAULT_WI_EXTRACT_PROMPT,
+  fallbackBook: null,
+});
+
+export const runtimeState = {
+  isOpen: false,
+  isGenerating: false,
+  isBatchSummarizing: false,
+  cancelBatchRequested: false,
+  currentBook: null,
+  activeChapterId: null,
+  activeCenterTab: 'shelf',
+  ioSubMode: 'import',
+  presetSubMode: 'prompts',
+  consistencySubMode: 'scan',
+  consistencyScope: 'all',
+  consistencyIncludeMeta: true,
+  consistencyIncludeHeuristics: true,
+  consistencyFindings: [],
+  expandedFindingIds: new Set(),
+  glossaryFilterCat: 'all',
+  glossarySearchQuery: '',
+  threadsFilter: 'active_all',
+  expandedPresetIds: new Set(),
+  expandedRegexIds: new Set(),
+  dirtySinceSnapshot: false,
+  lastSnapshotAt: Date.now(),
+  lastSnapshotWordHash: '',
+  autoSnapshotTimerId: null,
+  showBookSearch: false,
+  bookSearchQuery: '',
+  bookSearchScope: 'all',
+  inspectorSubMode: 'overview',
+  lastInspectorReport: null,
+  showSynopsis: false,
+  showOutline: false,
+  zenMode: false,
+  sidebarCollapsed: false,
+  forceFullRewriteMode: false,
+  selection: {
+    chapterId: null,
+    start: 0,
+    end: 0,
+    text: '',
+  },
+  review: {
+    active: false,
+    isStreaming: false,
+    mode: 'continue',
+    chapterId: null,
+    rangeStart: 0,
+    rangeEnd: 0,
+    originalText: '',
+    generatedText: '',
+    lastInstruction: '',
+    candidates: [],
+    activeCandidateIdx: 0,
+    comparePrevCandidate: false,
+    showInlineDiff: false,
+  },
+  wiCandidates: [],
+  wiExistingCount: 0,
+  undoStack: [],
+  redoStack: [],
+  importBufferText: '',
+};
+
+const uiHooks = {
+  onAfterSave: null,
+  onUndoChanged: null,
+};
+
+export function registerStateUICallbacks(hooks = {}) {
+  if (typeof hooks.onAfterSave === 'function') uiHooks.onAfterSave = hooks.onAfterSave;
+  if (typeof hooks.onUndoChanged === 'function') uiHooks.onUndoChanged = hooks.onUndoChanged;
+}
+
+/* ---------------- 数据结构构造与 O(1) 字数缓存 ---------------- */
+
+export function createEmptyVolume(index = 1, partial = {}) {
+  return {
+    id: partial.id || uid('vol'),
+    title: partial.title ?? `第${index}卷 正文卷`,
+    volumeSummary: partial.volumeSummary ?? '',
+    archivedInPrompt: partial.archivedInPrompt !== undefined ? Boolean(partial.archivedInPrompt) : true,
+    collapsed: Boolean(partial.collapsed),
+  };
+}
+
+export function createEmptyChapter(index = 1, partial = {}, volumeId = '') {
+  const content = partial.content ?? '';
+  return {
+    id: partial.id || uid('ch'),
+    volumeId: partial.volumeId || volumeId || '',
+    title: partial.title ?? `第${index}章 未命名章节`,
+    outline: partial.outline ?? '',
+    nextBeat: partial.nextBeat ?? '',
+    summary: partial.summary ?? '',
+    content,
+    _cachedWords: typeof partial._cachedWords === 'number' ? partial._cachedWords : countWords(content),
+    updatedAt: partial.updatedAt || Date.now(),
+  };
+}
+
+export function createDefaultVoiceProfile(partial = {}) {
+  return {
+    enabled: partial?.enabled !== undefined ? Boolean(partial.enabled) : true,
+    summaryTag: String(partial?.summaryTag || ''),
+    sourceSample: String(partial?.sourceSample || ''),
+    styleAnalysis: String(partial?.styleAnalysis || ''),
+    representativeExcerpt: String(partial?.representativeExcerpt || ''),
+    updatedAt: partial?.updatedAt || 0,
+  };
+}
+
+export function recomputeBookWordCache(book) {
+  if (!book || !Array.isArray(book.chapters)) return 0;
+  let total = 0;
+  for (const ch of book.chapters) {
+    const w = countWords(ch.content || '');
+    ch._cachedWords = w;
+    total += w;
+  }
+  book._cachedTotalWords = total;
+  return total;
+}
+
+/**
+ * 打字热路径专用 O(1) 增量字数更新：仅计算当前编辑章的新字数并通过差值更新全书总字数，不扫描其余章节
+ */
+export function updateChapterWordCacheIncremental(book, chapter, nextContent) {
+  if (!chapter) return { chapterWords: 0, totalWords: 0, delta: 0 };
+  const prevChapterWords =
+    typeof chapter._cachedWords === 'number' ? chapter._cachedWords : countWords(chapter.content || '');
+  const hadBookCache = book && typeof book._cachedTotalWords === 'number';
+  const prevBookTotal = hadBookCache
+    ? book._cachedTotalWords
+    : book
+    ? recomputeBookWordCache(book)
+    : prevChapterWords;
+
+  chapter.content = nextContent;
+  const nextChapterWords = countWords(nextContent);
+  const delta = nextChapterWords - prevChapterWords;
+  chapter._cachedWords = nextChapterWords;
+
+  let nextBookTotal = Math.max(0, prevBookTotal + delta);
+  if (book) {
+    book._cachedTotalWords = nextBookTotal;
+  }
+  return {
+    chapterWords: nextChapterWords,
+    totalWords: nextBookTotal,
+    delta,
+  };
+}
+
+export function getChapterWordsFast(chapter) {
+  if (!chapter) return 0;
+  if (typeof chapter._cachedWords === 'number') return chapter._cachedWords;
+  const w = countWords(chapter.content || '');
+  chapter._cachedWords = w;
+  return w;
+}
+
+export function getBookTotalWordsFast(book) {
+  if (!book || !Array.isArray(book.chapters)) return 0;
+  if (typeof book._cachedTotalWords === 'number') return book._cachedTotalWords;
+  return recomputeBookWordCache(book);
+}
+
+/**
+ * 单轨统一文风写入：让左侧栏基础文风框与工程中心文风规范共享同一份唯一文本，彻底消除双轨同步按钮与重复注入
+ */
+export function syncBookUnifiedStyle(book, nextStyleText) {
+  if (!book) return '';
+  const text = String(nextStyleText ?? '');
+  book.styleGuide = text;
+  if (!book.voiceProfile) book.voiceProfile = createDefaultVoiceProfile();
+  book.voiceProfile.styleAnalysis = text;
+  return text;
+}
+
+export function createDefaultBook(title = '未命名小说', linkedWorldBook = '') {
+  const firstVol = createEmptyVolume(1, { title: '第一卷 初入风云' });
+  const firstCh = createEmptyChapter(1, { title: '第1章 开篇' }, firstVol.id);
+  const book = {
+    bookId: uid('book'),
+    version: 11,
+    bookTitle: title,
+    linkedWorldBook: linkedWorldBook || '',
+    globalSynopsis: '',
+    styleGuide: DEFAULT_BOILERPLATE_STYLE,
+    voiceProfile: createDefaultVoiceProfile({ styleAnalysis: DEFAULT_BOILERPLATE_STYLE }),
+    wiOverrides: normalizeWIOverrides(null),
+    glossary: [],
+    plotThreads: [],
+    volumes: [firstVol],
+    chapters: [firstCh],
+    activeChapterId: firstCh.id,
+    _cachedTotalWords: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  recomputeBookWordCache(book);
+  return book;
+}
+
+export function reorderBookChaptersByVolumes(book) {
+  const validVolIds = new Set(book.volumes.map((v) => v.id));
+  const fallbackVolId = book.volumes[0]?.id || '';
+  for (const ch of book.chapters) {
+    if (!validVolIds.has(ch.volumeId)) ch.volumeId = fallbackVolId;
+  }
+  const ordered = [];
+  for (const vol of book.volumes) {
+    for (const ch of book.chapters) {
+      if (ch.volumeId === vol.id) ordered.push(ch);
+    }
+  }
+  book.chapters = ordered;
+}
+
+export function normalizeBookStructure(rawBook) {
+  if (!rawBook || typeof rawBook !== 'object') {
+    return createDefaultBook();
+  }
+  const unifiedStyle = resolveUnifiedStyleText(rawBook) || DEFAULT_BOILERPLATE_STYLE;
+  const vp = createDefaultVoiceProfile(rawBook.voiceProfile);
+  vp.styleAnalysis = unifiedStyle;
+
+  const book = {
+    bookId: rawBook.bookId || uid('book'),
+    version: 11,
+    bookTitle: rawBook.bookTitle || '未命名小说',
+    linkedWorldBook: rawBook.linkedWorldBook || '',
+    globalSynopsis: rawBook.globalSynopsis || '',
+    styleGuide: unifiedStyle,
+    voiceProfile: vp,
+    wiOverrides: normalizeWIOverrides(rawBook.wiOverrides),
+    glossary: normalizeBookGlossary(rawBook.glossary, uid),
+    plotThreads: Array.isArray(rawBook.plotThreads)
+      ? rawBook.plotThreads.map((t) => ({
+          id: t.id || uid('thr'),
+          type: t.type === 'subplot' ? 'subplot' : 'foreshadow',
+          title: String(t.title || '未命名线索').trim(),
+          status: ['active', 'progressed', 'resolved', 'dormant'].includes(t.status) ? t.status : 'active',
+          injectMode: t.injectMode === 'advance' ? 'advance' : 'guard',
+          plantedChapterId: t.plantedChapterId || '',
+          plantedChapterTitle: t.plantedChapterTitle || '',
+          resolvedChapterTitle: t.resolvedChapterTitle || '',
+          latestNote: String(t.latestNote || t.description || '').trim(),
+          updatedAt: t.updatedAt || Date.now(),
+        }))
+      : [],
+    volumes:
+      Array.isArray(rawBook.volumes) && rawBook.volumes.length
+        ? rawBook.volumes.map((v, i) => createEmptyVolume(i + 1, v))
+        : [createEmptyVolume(1, { title: '第一卷 正文卷' })],
+    chapters: [],
+    activeChapterId: rawBook.activeChapterId || '',
+    _cachedTotalWords: 0,
+    createdAt: rawBook.createdAt || Date.now(),
+    updatedAt: rawBook.updatedAt || Date.now(),
+  };
+
+  const validVolIds = new Set(book.volumes.map((v) => v.id));
+  const defaultVolId = book.volumes[0].id;
+
+  const rawChapters =
+    Array.isArray(rawBook.chapters) && rawBook.chapters.length
+      ? rawBook.chapters
+      : [createEmptyChapter(1, { title: '第1章 开篇' }, defaultVolId)];
+
+  book.chapters = rawChapters.map((c, idx) => {
+    const ch = createEmptyChapter(idx + 1, c, defaultVolId);
+    if (!validVolIds.has(ch.volumeId)) ch.volumeId = defaultVolId;
+    return ch;
+  });
+
+  reorderBookChaptersByVolumes(book);
+  if (!book.chapters.some((c) => c.id === book.activeChapterId)) {
+    book.activeChapterId = book.chapters[0].id;
+  }
+  recomputeBookWordCache(book);
+  return book;
+}
+
+/* ---------------- 设置、书架初始化与 650ms 去抖落盘 ---------------- */
+
+export function getSettings() {
+  const ctx = getSTContext();
+  if (!ctx) {
+    return {
+      ...DEFAULT_SETTINGS,
+      taskProfileOverrides: {},
+      presetBridge: normalizePresetBridgeConfig(null),
+    };
+  }
+  if (!ctx.extensionSettings[MODULE_NAME]) {
+    ctx.extensionSettings[MODULE_NAME] = {};
+  }
+  const store = ctx.extensionSettings[MODULE_NAME];
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (!Object.hasOwn(store, key)) {
+      if (key === 'taskProfileOverrides') store[key] = {};
+      else if (key === 'presetBridge') store[key] = normalizePresetBridgeConfig(null);
+      else store[key] = DEFAULT_SETTINGS[key];
+    }
+  }
+  if (!store.taskProfileOverrides || typeof store.taskProfileOverrides !== 'object') {
+    store.taskProfileOverrides = {};
+  }
+  // v2.1.1 平滑升级：让旧版未自定义过预设开关的用户自动升级为「默认优先复用酒馆/配置档预设并隐去内置重复系统提示词」
+  if (!store.presetDefaultReuseMigratedV211) {
+    const rawPb = store.presetBridge && typeof store.presetBridge === 'object' ? store.presetBridge : {};
+    const neverCustomized =
+      !rawPb.uploadedPresetData &&
+      (!Array.isArray(rawPb.selectedEntryIds) || rawPb.selectedEntryIds.length === 0);
+    if (neverCustomized) {
+      rawPb.enabled = true;
+    }
+    if (!rawPb.sourcePresetName || rawPb.sourcePresetName === PRESET_SOURCE_LIVE) {
+      rawPb.sourcePresetName = PRESET_SOURCE_AUTO;
+    }
+    rawPb.systemPromptMode = 'replace_base';
+    store.presetBridge = rawPb;
+    store.presetDefaultReuseMigratedV211 = true;
+  }
+  if (!store.presetPrefillDefaultMigratedV214) {
+    const rawPb = store.presetBridge && typeof store.presetBridge === 'object' ? store.presetBridge : {};
+    if (rawPb.customPrefillOverride === null || rawPb.customPrefillOverride === undefined) {
+      rawPb.useAssistantPrefill = true;
+    }
+    store.presetBridge = rawPb;
+    store.presetPrefillDefaultMigratedV214 = true;
+  }
+  store.presetBridge = normalizePresetBridgeConfig(store.presetBridge);
+  return store;
+}
+
+export function saveSettings() {
+  getSTContext()?.saveSettingsDebounced?.();
+}
+
+export function getDefaultBoundWorldName() {
+  const ctx = getSTContext();
+  if (!ctx) return '';
+  const char = ctx.characterId !== undefined ? ctx.characters?.[ctx.characterId] : null;
+  return char?.data?.extensions?.world || ctx.chatMetadata?.world_info || '';
+}
+
+export function computeBookDigestSignature(book) {
+  if (!book) return '';
+  const meta = summarizeBookMeta(book);
+  return `${book.bookId}:${meta.volumeCount}:${meta.chapterCount}:${meta.totalWords}:${meta.activeThreadCount}:${meta.glossaryCount}:${meta.hasVoiceAnchor}`;
+}
+
+export function getCurrentBook() {
+  if (!runtimeState.currentBook) {
+    runtimeState.currentBook = createDefaultBook('未命名小说', getDefaultBoundWorldName());
+  }
+  return runtimeState.currentBook;
+}
+
+export async function initOrSyncBookshelf(onChatSwitched = false) {
+  await openNovelDB();
+  const ctx = getSTContext();
+  const settings = getSettings();
+
+  // 启动时将本地预设/正则大资源从 IndexedDB 水合至内存，并平滑迁移旧版内联在 extensionSettings 中的大 JSON
+  const migratedAssets = await hydratePresetAssetsFromDB(settings);
+  if (migratedAssets) {
+    saveSettings();
+  }
+
+  let allBookMetas = await dbListBookMetas();
+  const existingIds = new Set(allBookMetas.map((b) => b.bookId));
+
+  const chatLegacyBook = ctx?.chatMetadata?.[MODULE_NAME];
+  if (chatLegacyBook && Array.isArray(chatLegacyBook.chapters)) {
+    const hasSubstance =
+      chatLegacyBook.chapters.length > 1 ||
+      countWords(chatLegacyBook.chapters[0]?.content) > 0 ||
+      Boolean(chatLegacyBook.globalSynopsis?.trim());
+
+    if (chatLegacyBook.bookId && existingIds.has(chatLegacyBook.bookId)) {
+      if (ctx.chatMetadata && !ctx.chatMetadata.novel_studio_book_id) {
+        ctx.chatMetadata.novel_studio_book_id = chatLegacyBook.bookId;
+      }
+    } else if (hasSubstance) {
+      const migrated = normalizeBookStructure(chatLegacyBook);
+      await dbSaveBook(migrated);
+      existingIds.add(migrated.bookId);
+      allBookMetas.unshift(summarizeBookMeta(migrated));
+      if (ctx.chatMetadata) {
+        ctx.chatMetadata.novel_studio_book_id = migrated.bookId;
+        ctx.chatMetadata[MODULE_NAME] = { bookId: migrated.bookId, migratedToShelf: true };
+        ctx.saveMetadata?.();
+      }
+    }
+  }
+
+  if (settings.fallbackBook && Array.isArray(settings.fallbackBook.chapters)) {
+    const fb = settings.fallbackBook;
+    const hasFbSubstance = fb.chapters.length > 1 || countWords(fb.chapters[0]?.content) > 0;
+    if (hasFbSubstance && (!fb.bookId || !existingIds.has(fb.bookId))) {
+      const migratedFb = normalizeBookStructure(fb);
+      await dbSaveBook(migratedFb);
+      existingIds.add(migratedFb.bookId);
+      allBookMetas.unshift(summarizeBookMeta(migratedFb));
+    }
+    settings.fallbackBook = null;
+    saveSettings();
+  }
+
+  let targetBook = null;
+  const chatLinkedId = ctx?.chatMetadata?.novel_studio_book_id;
+
+  if (onChatSwitched && !settings.followChatBook && runtimeState.currentBook) {
+    return runtimeState.currentBook;
+  }
+
+  if (settings.followChatBook && chatLinkedId) {
+    targetBook = await dbGetBook(chatLinkedId);
+  }
+  if (!targetBook && settings.activeBookId) {
+    targetBook = await dbGetBook(settings.activeBookId);
+  }
+  if (!targetBook && allBookMetas.length > 0) {
+    targetBook = await dbGetBook(allBookMetas[0].bookId);
+  }
+  if (!targetBook) {
+    const charName = ctx?.characters?.[ctx?.characterId]?.name;
+    targetBook = createDefaultBook(charName ? `${charName}·小说卷` : '未命名小说', getDefaultBoundWorldName());
+    await dbSaveBook(targetBook);
+    await dbCreateSnapshot(targetBook, '初始化建书快照', settings.maxSnapshotsPerBook);
+  }
+
+  targetBook = normalizeBookStructure(targetBook);
+  runtimeState.currentBook = targetBook;
+  runtimeState.activeChapterId = targetBook.activeChapterId;
+  runtimeState.lastSnapshotWordHash = computeBookDigestSignature(targetBook);
+  runtimeState.dirtySinceSnapshot = false;
+  settings.activeBookId = targetBook.bookId;
+  saveSettings();
+  return targetBook;
+}
+
+let dbSaveTimer = null;
+let pendingSaveBook = null;
+
+export function cancelPendingBookSave() {
+  if (dbSaveTimer) {
+    clearTimeout(dbSaveTimer);
+    dbSaveTimer = null;
+  }
+  pendingSaveBook = null;
+}
+
+export async function flushPendingBookSave() {
+  const target = pendingSaveBook;
+  if (dbSaveTimer) {
+    clearTimeout(dbSaveTimer);
+    dbSaveTimer = null;
+  }
+  pendingSaveBook = null;
+  if (!target) return false;
+  const ok = await dbSaveBook(target);
+  uiHooks.onAfterSave?.(target);
+  return ok;
+}
+
+export function saveCurrentBookDebounced(delayMs = 650) {
+  const book = getCurrentBook();
+  runtimeState.dirtySinceSnapshot = true;
+  pendingSaveBook = book;
+  clearTimeout(dbSaveTimer);
+  dbSaveTimer = setTimeout(async () => {
+    const target = pendingSaveBook || book;
+    dbSaveTimer = null;
+    pendingSaveBook = null;
+    await dbSaveBook(target);
+    uiHooks.onAfterSave?.(target);
+  }, delayMs);
+}
+
+export async function createSafetySnapshotNow(reason = '手动保存快照') {
+  cancelPendingBookSave();
+  const book = getCurrentBook();
+  await dbSaveBook(book);
+  const snap = await dbCreateSnapshot(book, reason, getSettings().maxSnapshotsPerBook);
+  runtimeState.dirtySinceSnapshot = false;
+  runtimeState.lastSnapshotAt = Date.now();
+  runtimeState.lastSnapshotWordHash = computeBookDigestSignature(book);
+  return snap;
+}
+
+export function startAutoSnapshotLoop() {
+  if (runtimeState.autoSnapshotTimerId) {
+    clearInterval(runtimeState.autoSnapshotTimerId);
+  }
+  runtimeState.autoSnapshotTimerId = setInterval(async () => {
+    const mins = Number(getSettings().autoSnapshotMinutes) || 0;
+    if (mins <= 0 || !runtimeState.dirtySinceSnapshot || !runtimeState.currentBook) return;
+    const elapsed = Date.now() - runtimeState.lastSnapshotAt;
+    if (elapsed < mins * 60 * 1000) return;
+
+    const currentSig = computeBookDigestSignature(runtimeState.currentBook);
+    if (currentSig === runtimeState.lastSnapshotWordHash) {
+      runtimeState.dirtySinceSnapshot = false;
+      return;
+    }
+    await createSafetySnapshotNow('自动定时备份快照');
+  }, 25000);
+}
+
+export function getActiveChapter(book = getCurrentBook()) {
+  const targetId = runtimeState.activeChapterId || book.activeChapterId;
+  let chapter = book.chapters.find((c) => c.id === targetId);
+  if (!chapter) chapter = book.chapters[0];
+  runtimeState.activeChapterId = chapter.id;
+  book.activeChapterId = chapter.id;
+  return chapter;
+}
+
+export function getChapterVolume(book, chapter) {
+  return book.volumes.find((v) => v.id === chapter.volumeId) || book.volumes[0];
+}
+
+function captureChapterSnapshot(chapter) {
+  return {
+    chapterId: chapter.id,
+    volumeId: chapter.volumeId,
+    title: chapter.title,
+    content: chapter.content,
+    outline: chapter.outline,
+    nextBeat: chapter.nextBeat,
+    summary: chapter.summary || '',
+  };
+}
+
+export function pushUndoSnapshot(chapter) {
+  if (!chapter) return;
+  runtimeState.undoStack.push(captureChapterSnapshot(chapter));
+  if (runtimeState.undoStack.length > 25) runtimeState.undoStack.shift();
+  runtimeState.redoStack = [];
+  uiHooks.onUndoChanged?.();
+}
+
+export function popUndoSnapshot(currentChapter = null) {
+  const snap = runtimeState.undoStack.pop() || null;
+  if (!snap) return null;
+  if (currentChapter) {
+    runtimeState.redoStack.push(captureChapterSnapshot(currentChapter));
+    if (runtimeState.redoStack.length > 25) runtimeState.redoStack.shift();
+  }
+  uiHooks.onUndoChanged?.();
+  return snap;
+}
+
+export function popRedoSnapshot(currentChapter = null) {
+  const snap = runtimeState.redoStack.pop() || null;
+  if (!snap) return null;
+  if (currentChapter) {
+    runtimeState.undoStack.push(captureChapterSnapshot(currentChapter));
+    if (runtimeState.undoStack.length > 25) runtimeState.undoStack.shift();
+  }
+  uiHooks.onUndoChanged?.();
+  return snap;
+}
+
+/* ---------------- 酒馆世界书（World Info）底层读写与单遍聚合桶 ---------------- */
+
+export function listAvailableWorldBooks() {
+  const ctx = getSTContext();
+  const names = new Set();
+
+  const ctxList = ctx?.worldNames || ctx?.world_names;
+  if (Array.isArray(ctxList)) ctxList.forEach((n) => n && names.add(String(n).trim()));
+
+  if (typeof document !== 'undefined') {
+    document
+      .querySelectorAll('#world_editor_select option, #world_info option, #character_world option')
+      .forEach((opt) => {
+        const label = opt.textContent?.trim();
+        if (label && !label.startsWith('---') && label !== 'None' && !label.includes('Select')) names.add(label);
+      });
+  }
+
+  const charBound = getDefaultBoundWorldName();
+  if (charBound) names.add(charBound);
+  const book = getCurrentBook();
+  if (book.linkedWorldBook) names.add(book.linkedWorldBook);
+
+  return [...names].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+export async function loadWorldBookData(bookName) {
+  if (!bookName) return null;
+  const ctx = getSTContext();
+
+  if (typeof ctx?.loadWorldInfo === 'function') {
+    try {
+      const data = await ctx.loadWorldInfo(bookName);
+      if (data && typeof data === 'object') {
+        if (!data.entries || typeof data.entries !== 'object') data.entries = {};
+        return data;
+      }
+    } catch (err) {
+      console.warn('[NovelStudio] ctx.loadWorldInfo 回退 REST:', err);
+    }
+  }
+
+  if (typeof ctx?.getRequestHeaders === 'function' && typeof fetch === 'function') {
+    try {
+      const resp = await fetch('/api/worldinfo/get', {
+        method: 'POST',
+        headers: ctx.getRequestHeaders(),
+        body: JSON.stringify({ name: bookName }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && typeof data === 'object') {
+          if (!data.entries || typeof data.entries !== 'object') data.entries = {};
+          return data;
+        }
+      }
+    } catch (err) {
+      console.warn('[NovelStudio] /api/worldinfo/get 读取失败:', err);
+    }
+  }
+  return null;
+}
+
+export async function saveWorldBookData(bookName, wiData) {
+  if (!bookName || !wiData) throw new Error('世界书名称或数据为空');
+  const ctx = getSTContext();
+
+  if (typeof ctx?.saveWorldInfo === 'function') {
+    await ctx.saveWorldInfo(bookName, wiData, true);
+    if (typeof ctx.updateWorldInfoList === 'function') await ctx.updateWorldInfoList();
+    return true;
+  }
+
+  if (typeof ctx?.getRequestHeaders === 'function' && typeof fetch === 'function') {
+    const resp = await fetch('/api/worldinfo/edit', {
+      method: 'POST',
+      headers: ctx.getRequestHeaders(),
+      body: JSON.stringify({ name: bookName, data: wiData }),
+    });
+    if (!resp.ok) throw new Error(`写入世界书接口返回 HTTP ${resp.status}`);
+    if (typeof ctx.updateWorldInfoList === 'function') await ctx.updateWorldInfoList();
+    return true;
+  }
+
+  throw new Error('当前酒馆环境未暴露 saveWorldInfo 或 getRequestHeaders 接口');
+}
+
+export function createStandardWIEntry(bookName, wiData) {
+  const ctx = getSTContext();
+  if (typeof ctx?.createWorldInfoEntry === 'function') {
+    try {
+      const created = ctx.createWorldInfoEntry(bookName, wiData);
+      if (created && typeof created === 'object') return created;
+    } catch {
+      // fallback below
+    }
+  }
+
+  if (!wiData.entries || typeof wiData.entries !== 'object') wiData.entries = {};
+  const existingUids = Object.values(wiData.entries)
+    .map((e) => Number(e?.uid))
+    .filter((n) => !Number.isNaN(n));
+  const nextUid = existingUids.length ? Math.max(...existingUids) + 1 : 0;
+
+  const entry = {
+    uid: nextUid,
+    key: [],
+    keysecondary: [],
+    comment: '',
+    content: '',
+    constant: false,
+    vectorized: false,
+    selective: true,
+    selectiveLogic: 0,
+    addMemo: true,
+    order: 100,
+    position: 0,
+    disable: false,
+    excludeRecursion: false,
+    preventRecursion: false,
+    delayUntilRecursion: false,
+    probability: 100,
+    useProbability: true,
+    depth: 4,
+    group: '',
+    groupOverride: false,
+    groupWeight: 100,
+    scanDepth: null,
+    caseSensitive: null,
+    matchWholeWords: null,
+    useGroupScoring: null,
+    automationId: '',
+    role: null,
+    sticky: 0,
+    cooldown: 0,
+    delay: 0,
+    displayIndex: nextUid,
+  };
+  wiData.entries[String(nextUid)] = entry;
+  return entry;
+}
+
+export function findMatchingExistingWIEntry(existingEntriesList, candidateName, candidateKeys) {
+  const normName = String(candidateName || '').replace(/^\[.*?\]\s*/, '').trim().toLowerCase();
+  const normKeys = (candidateKeys || []).map((k) => String(k).trim().toLowerCase()).filter(Boolean);
+
+  for (const entry of existingEntriesList) {
+    const cleanComment = String(entry.comment || '')
+      .replace(/^\[.*?\]\s*/, '')
+      .replace(/^【.*?】\s*/, '')
+      .trim()
+      .toLowerCase();
+
+    const entryKeys = []
+      .concat(entry.key || [])
+      .concat(entry.keys || [])
+      .flatMap((k) => String(k).split(','))
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
+
+    if (normName && cleanComment && cleanComment === normName) return entry;
+    if (normName && entryKeys.includes(normName)) return entry;
+    if (normKeys.length && entryKeys.some((ek) => ek.length >= 2 && normKeys.includes(ek))) return entry;
+  }
+  return null;
+}
+
+export async function loadAllAvailableWorldEntryBuckets(book = getCurrentBook()) {
+  const ctx = getSTContext();
+  if (!ctx) return { buckets: [], flatEntries: [] };
+
+  const buckets = [];
+  const flatEntries = [];
+
+  const char = ctx.characterId !== undefined ? ctx.characters?.[ctx.characterId] : null;
+  const embeddedEntries = char?.data?.character_book?.entries;
+  if (embeddedEntries) {
+    const list = Array.isArray(embeddedEntries) ? embeddedEntries : Object.values(embeddedEntries);
+    if (list.length) {
+      buckets.push({ sourceName: `角色内嵌(${char?.name || '当前角色'})`, entries: list });
+      flatEntries.push(...list);
+    }
+  }
+
+  const targetBookNames = [
+    ...new Set([book?.linkedWorldBook, ctx.chatMetadata?.world_info, char?.data?.extensions?.world].filter(Boolean)),
+  ];
+
+  for (const wiName of targetBookNames) {
+    const wiData = await loadWorldBookData(wiName);
+    if (!wiData?.entries) continue;
+    const entries = Object.values(wiData.entries);
+    if (entries.length) {
+      buckets.push({ sourceName: wiName, entries });
+      flatEntries.push(...entries);
+    }
+  }
+
+  return { buckets, flatEntries };
+}
+
+export async function loadBoundWorldEntriesForConsistency(book = getCurrentBook()) {
+  const { flatEntries } = await loadAllAvailableWorldEntryBuckets(book);
+  return flatEntries;
+}
+
+/* ---------------- TXT / Markdown 长文分章与全书合并导出 ---------------- */
+
+export function splitNovelIntoChapters(
+  rawText,
+  strategy = 'regex_cn',
+  customPattern = '',
+  chunkChars = 3000,
+  volumeId = ''
+) {
+  const cleanText = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!cleanText) return [];
+
+  if (strategy === 'fixed_length') {
+    const limit = Math.max(500, Number(chunkChars) || 3000);
+    const paragraphs = cleanText.split(/\n+/);
+    const chapters = [];
+    let buf = [];
+    let bufLen = 0;
+    for (const p of paragraphs) {
+      const trimmed = p.trim();
+      if (!trimmed) continue;
+      if (bufLen + trimmed.length > limit && buf.length > 0) {
+        chapters.push(
+          createEmptyChapter(
+            chapters.length + 1,
+            { title: `第${chapters.length + 1}章 切分段落`, content: buf.join('\n\n') },
+            volumeId
+          )
+        );
+        buf = [];
+        bufLen = 0;
+      }
+      buf.push(trimmed);
+      bufLen += trimmed.length;
+    }
+    if (buf.length > 0) {
+      chapters.push(
+        createEmptyChapter(
+          chapters.length + 1,
+          { title: `第${chapters.length + 1}章 切分段落`, content: buf.join('\n\n') },
+          volumeId
+        )
+      );
+    }
+    return chapters;
+  }
+
+  let headingRegex;
+  if (strategy === 'markdown') {
+    headingRegex = /^#{1,3}\s+.+$/gm;
+  } else if (strategy === 'custom_regex' && customPattern.trim()) {
+    try {
+      headingRegex = new RegExp(customPattern.trim(), 'gm');
+    } catch {
+      headingRegex = new RegExp(DEFAULT_CHAPTER_REGEX, 'gm');
+    }
+  } else {
+    headingRegex = new RegExp(DEFAULT_CHAPTER_REGEX, 'gm');
+  }
+
+  const matches = [...cleanText.matchAll(headingRegex)];
+  if (!matches.length) {
+    return [createEmptyChapter(1, { title: '第1章 导入正文', content: cleanText }, volumeId)];
+  }
+
+  const result = [];
+  const leading = cleanText.slice(0, matches[0].index).trim();
+  if (leading.length > 20) {
+    result.push(createEmptyChapter(1, { title: '序言 / 前置内容', content: leading }, volumeId));
+  }
+
+  for (let i = 0; i < matches.length; i++) {
+    const rawHeading = matches[i][0].trim().replace(/^#{1,3}\s+/, '').trim();
+    const bodyStart = matches[i].index + matches[i][0].length;
+    const bodyEnd = i + 1 < matches.length ? matches[i + 1].index : cleanText.length;
+    const body = cleanText.slice(bodyStart, bodyEnd).trim();
+    result.push(
+      createEmptyChapter(result.length + 1, { title: rawHeading || `第${result.length + 1}章`, content: body }, volumeId)
+    );
+  }
+
+  return result;
+}
+
+export function formatNovelExport(book, options = {}) {
+  const {
+    format = 'txt',
+    scope = 'all',
+    includeOutlines = false,
+    includeSummaries = false,
+    indentParagraphs = true,
+  } = options;
+
+  if (format === 'json') return JSON.stringify(book, null, 2);
+
+  const lines = [];
+  const showVolHeaders = scope === 'all' && book.volumes.length > 1;
+
+  if (format === 'md') {
+    lines.push(`# ${book.bookTitle || '未命名小说'}`);
+    if (includeOutlines && book.globalSynopsis?.trim()) {
+      lines.push(`\n> **全书总纲**：${book.globalSynopsis.trim().replace(/\n/g, '\n> ')}`);
+    }
+
+    if (scope === 'current') {
+      const ch = getActiveChapter(book);
+      lines.push(`\n## ${ch.title}`);
+      if (includeOutlines && ch.outline?.trim()) lines.push(`\n> **本章细纲**：${ch.outline.trim()}`);
+      if (includeSummaries && ch.summary?.trim()) lines.push(`\n> **本章摘要**：${ch.summary.trim()}`);
+      lines.push(`\n${(ch.content || '').trim()}`);
+      return lines.join('\n').trim() + '\n';
+    }
+
+    for (const vol of book.volumes) {
+      const volChs = book.chapters.filter((c) => c.volumeId === vol.id);
+      if (!volChs.length) continue;
+      if (showVolHeaders || includeSummaries) {
+        lines.push(`\n## ${vol.title}`);
+        if (includeSummaries && vol.volumeSummary?.trim()) {
+          lines.push(`\n> **本卷归档记忆**：${vol.volumeSummary.trim().replace(/\n/g, '\n> ')}`);
+        }
+      }
+      for (const ch of volChs) {
+        lines.push(`\n${showVolHeaders ? '###' : '##'} ${ch.title}`);
+        if (includeOutlines && ch.outline?.trim()) lines.push(`\n> **本章细纲**：${ch.outline.trim()}`);
+        if (includeSummaries && ch.summary?.trim()) lines.push(`\n> **本章摘要**：${ch.summary.trim()}`);
+        lines.push(`\n${(ch.content || '').trim()}`);
+      }
+    }
+    return lines.join('\n').trim() + '\n';
+  }
+
+  lines.push(`《${book.bookTitle || '未命名小说'}》`);
+  if (includeOutlines && book.globalSynopsis?.trim()) {
+    lines.push(`\n【全书总纲】\n${book.globalSynopsis.trim()}`);
+  }
+
+  const renderTxtChapter = (ch) => {
+    lines.push(`\n\n${ch.title}\n`);
+    if (includeOutlines && ch.outline?.trim()) lines.push(`【本章细纲：${ch.outline.trim()}】\n`);
+    if (includeSummaries && ch.summary?.trim()) lines.push(`【本章摘要：${ch.summary.trim()}】\n`);
+    const paragraphs = String(ch.content || '')
+      .split(/\n+/)
+      .map((p) => p.replace(/^[\s\u3000]+/, '').trim())
+      .filter(Boolean);
+    lines.push(paragraphs.map((p) => (indentParagraphs ? `　　${p}` : p)).join('\n\n'));
+  };
+
+  if (scope === 'current') {
+    renderTxtChapter(getActiveChapter(book));
+  } else {
+    for (const vol of book.volumes) {
+      const volChs = book.chapters.filter((c) => c.volumeId === vol.id);
+      if (!volChs.length) continue;
+      if (showVolHeaders) lines.push(`\n\n====================\n${vol.title}\n====================`);
+      if (includeSummaries && vol.volumeSummary?.trim()) {
+        lines.push(`\n【${vol.title}归档记忆：${vol.volumeSummary.trim()}】`);
+      }
+      volChs.forEach(renderTxtChapter);
+    }
+  }
+  return lines.join('\n').trim() + '\n';
+}

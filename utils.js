@@ -1,0 +1,147 @@
+/**
+ * SillyTavern - Novel Studio (v2.2.0)
+ * 基础工具函数、线性 SVG 矢量图标与默认提示词常量层（零外部模块依赖）
+ */
+
+export const MODULE_NAME = 'novel_studio';
+
+/* ---------------- 极简几何线性 SVG 矢量图标（仅用于结构性按钮，零表情符号） ---------------- */
+
+export const SVG_PATHS = Object.freeze({
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>',
+  dock: '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/>',
+  close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+  chevronDown: '<polyline points="6 9 12 15 18 9"/>',
+  arrowUp: '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>',
+  arrowDown: '<line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+});
+
+export function iconSvg(name, small = false) {
+  const body = SVG_PATHS[name] || '';
+  return `<svg class="ns-svg${small ? ' ns-svg-sm' : ''}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+}
+
+/* ---------------- 默认提示词模板与分章常量 ---------------- */
+
+export const DEFAULT_SYSTEM_PROMPT = [
+  '你是一位经验丰富、文字功底深厚的小说作家与文学编辑。',
+  '请严格遵循给定的世界观设定、人物性格、分卷与章节记忆摘要、伏笔追踪约束、叙事视角与本章细纲进行创作或改写。',
+  '要求：',
+  '1. 只输出小说正文内容，绝不输出任何寒暄、解释、前言后语、小结或代码块标记。',
+  '2. 注重具体的动作、感官细节、环境氛围与人物潜台词，避免空洞的总结性抒情和套路化 AI 腔调。',
+  '3. 保持与前文的人称、时态、文风和叙事节奏自然衔接，严格尊重前情记忆与伏笔状态。',
+].join('\n');
+
+export const DEFAULT_SUMMARY_PROMPT = [
+  '请将给定章节的小说正文提炼为高密度的「长篇连载前情记忆摘要」（字数控制在 150～260 字之间）。',
+  '请用平实、客观、高信息密度的陈述句涵盖以下三个核心维度（无需文学修饰或主观评价）：',
+  '1. 核心事件：本章推进了哪些关键剧情、冲突结果与地点转移；',
+  '2. 人物动态：主要角色的立场/关系变化、伤势或能力变动、新获知的关键情报；',
+  '3. 伏笔与线索：新登场的重要物品、定下的约定或尚未解除的危机。',
+  '直接输出整段或分条摘要正文，不要输出任何前言、寒暄或代码块包裹。',
+].join('\n');
+
+export const DEFAULT_VOLUME_SUMMARY_PROMPT = [
+  '请将本卷各章节的剧情摘要与关键内容整合浓缩为一篇高密度的「分卷宏观归档记忆」（字数控制在 300～520 字之间）。',
+  '本归档记忆将常驻后续所有分卷的顶层上下文，请务必保留：',
+  '1. 本卷主线脉络与收束结局（大事件始末、势力格局变迁）；',
+  '2. 主要人物在本卷结束时的身份地位、能力/伤势定格与核心关系变化；',
+  '3. 跨卷尚未回收的重要伏笔、悬念、约定与关键道具归属（不可遗漏未解线索）。',
+  '直接输出平实精炼的归档记忆正文，不要输出多余寒暄或代码块。',
+].join('\n');
+
+export const DEFAULT_WI_EXTRACT_PROMPT = [
+  '每个设定条目应独立成篇、事实清晰、精炼高密度（每条 60～180 字为宜）：',
+  '- 【角色】：身份/来历、外貌或标志性特征、性格行事风格、与主角或其他角色的关系、当前关键状态或持有物；',
+  '- 【地点】：地理位置/环境氛围、所属势力、发生过的关键事件或特殊规则；',
+  '- 【物品/功法】：外观与特性、能力效果/代价、当前归属；',
+  '- 【势力/设定】：组织架构、核心立场或世界观底层法则。',
+  '不要收录毫无剧情作用的路人甲或普通日常物件。',
+].join('\n');
+
+export const REWRITE_PRESETS = [
+  { label: '扩写细节', prompt: '在保留原剧情信息的基础上扩写细节，补充环境氛围、人物微表情、动作质感与心理潜台词，增强画面感。' },
+  { label: '精简去水', prompt: '删减冗余修饰与重复叙述，加快叙事节奏，使行文干净利落、重点突出。' },
+  { label: '润色去AI味', prompt: '润色文笔，去除生硬的排比、总结陈词与翻译腔，改用自然地道、富有文学张力的中文小说叙事语言。' },
+  { label: '强化冲突', prompt: '增强段落中的情绪张力与矛盾冲突，通过对话交锋和动作细节凸显人物之间的暗流涌动。' },
+  { label: '优化对话', prompt: '优化人物台词与动作神态穿插，让每个角色的说话口吻更贴合人设，减少干巴巴的纯对话堆砌。' },
+];
+
+export const DEFAULT_CHAPTER_REGEX =
+  '^\\s*(?:第[零一二三四五六七八九十百千万0-9]+[章节回卷集部篇]|Chapter\\s+\\d+|序章|楔子|引子|尾声|番外).*$';
+
+/* ---------------- 通用辅助函数 ---------------- */
+
+export function getSTContext() {
+  return globalThis.SillyTavern?.getContext?.() || null;
+}
+
+export function notify(type, message, title = 'Novel Studio') {
+  if (globalThis.toastr && typeof globalThis.toastr[type] === 'function') {
+    globalThis.toastr[type](message, title);
+  } else {
+    console.log(`[NovelStudio][${type}] ${title}: ${message}`);
+  }
+}
+
+export function uid(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function countWords(text) {
+  if (!text) return 0;
+  return String(text).replace(/\s+/g, '').length;
+}
+
+export function formatWordCount(n) {
+  const num = Number(n) || 0;
+  if (num >= 10000) {
+    return `${(num / 10000).toFixed(1)} 万字`;
+  }
+  return `${num.toLocaleString('zh-CN')} 字`;
+}
+
+export function formatTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export async function decodeFileSmart(file) {
+  const buffer = await file.arrayBuffer();
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    text = new TextDecoder('gb18030').decode(buffer);
+  }
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+}
+
+export function triggerBrowserDownload(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 200);
+}
