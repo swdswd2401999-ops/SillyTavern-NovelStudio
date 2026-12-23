@@ -674,8 +674,8 @@ export function buildDrawerModalElement() {
             <div id="ns-preset-prompts-subview" class="ns-stack-sm">
               <div class="ns-row-between" style="flex-wrap:wrap; gap:6px;">
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                  <button id="ns-preset-smart-select-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">智能勾选写作项</button>
-                  <button id="ns-preset-sync-orig-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">同步原启项</button>
+                  <button id="ns-preset-smart-select-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">同步全部启用项（含破限）</button>
+                  <button id="ns-preset-sync-orig-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">还原预设开关</button>
                   <button id="ns-preset-select-all-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">全选</button>
                   <button id="ns-preset-clear-sel-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">清空</button>
                 </div>
@@ -1972,6 +1972,7 @@ export function renderPresetBridgePane(autoRec = false) {
         settings.presetBridge.manualEmptySelection = nextSet.size === 0;
       }
       settings.presetBridge.selectedEntryIds = [...nextSet];
+      settings.presetBridge.userCustomizedSelection = true;
       saveSettings();
       renderPresetBridgePane(false);
       updateTopNavStatusIndicators();
@@ -2575,13 +2576,21 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
 
         renderIngestProgressUI();
         renderIngestPoolList();
+
+        // 章节间温和节流 500ms，减少中转站 RPM 限流与 502 概率
+        if (i < targets.length - 1 && !st.paused && !st.cancelRequested) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
       }
     }
 
     st.failedChapterIds = nextFailed;
 
-    // 拆完所有目标章节且未暂停/中止时，执行全书总纲归纳与原著文风标本提炼
-    if (!st.paused && !st.cancelRequested) {
+    // 失败熔断：若本轮目标章节全部失败（0 成功），不再对故障/限流接口补发总纲与文风请求
+    if (needPerChapter && successCount === 0 && skippedCount === 0 && nextFailed.length > 0 && !st.paused && !st.cancelRequested) {
+      st.logs.push({ type: 'error', text: '■ 本轮拆书章节全部失败，已熔断并跳过总纲与文风提炼（请检查接口健康度或稍后点「重试失败章」）' });
+      renderIngestProgressUI();
+    } else if (!st.paused && !st.cancelRequested) {
       if (opts.autoSynopsis && book.chapters.some((c) => c.summary?.trim() || c.outline?.trim() || getChapterWordsFast(c) >= 60)) {
         st.currentChapterTitle = '正在归纳全书宏观总纲...';
         setGeneratingUI(true, '正在自动归纳全书宏观总纲...');
@@ -3462,6 +3471,7 @@ export function bindDrawerModalEvents() {
     const s = getSettings();
     const pData = loadTavernPresetData(getSTContext(), s.presetBridge.sourcePresetName, s.presetBridge, s, 'continue');
     s.presetBridge.manualEmptySelection = false;
+    s.presetBridge.userCustomizedSelection = false;
     s.presetBridge.selectedEntryIds = recommendWritingEntryIds(parsePresetPromptEntries(pData).entries);
     s.presetBridge.enabled = s.presetBridge.selectedEntryIds.length > 0;
     saveSettings();
@@ -3472,6 +3482,7 @@ export function bindDrawerModalEvents() {
     const s = getSettings();
     const pData = loadTavernPresetData(getSTContext(), s.presetBridge.sourcePresetName, s.presetBridge, s, 'continue');
     s.presetBridge.manualEmptySelection = false;
+    s.presetBridge.userCustomizedSelection = false;
     s.presetBridge.selectedEntryIds = parsePresetPromptEntries(pData).entries.filter((e) => e.presetEnabled).map((e) => e.identifier);
     s.presetBridge.enabled = s.presetBridge.selectedEntryIds.length > 0;
     saveSettings();
@@ -3482,6 +3493,7 @@ export function bindDrawerModalEvents() {
     const s = getSettings();
     const pData = loadTavernPresetData(getSTContext(), s.presetBridge.sourcePresetName, s.presetBridge, s, 'continue');
     s.presetBridge.manualEmptySelection = false;
+    s.presetBridge.userCustomizedSelection = true;
     s.presetBridge.selectedEntryIds = parsePresetPromptEntries(pData).entries.map((e) => e.identifier);
     s.presetBridge.enabled = true;
     saveSettings();
@@ -3491,6 +3503,7 @@ export function bindDrawerModalEvents() {
   document.getElementById('ns-preset-clear-sel-btn')?.addEventListener('click', () => {
     const s = getSettings();
     s.presetBridge.selectedEntryIds = [];
+    s.presetBridge.userCustomizedSelection = true;
     s.presetBridge.manualEmptySelection = true;
     saveSettings();
     renderPresetBridgePane(false);

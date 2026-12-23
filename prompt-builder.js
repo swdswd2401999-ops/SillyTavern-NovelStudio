@@ -246,6 +246,11 @@ export async function callTavernLLM(
     if (abortBtn) abortBtn.classList.toggle('ns-hidden', !abortable);
   };
 
+  const effectivePresetPayload =
+    presetPayload !== null && presetPayload !== undefined
+      ? presetPayload
+      : collectBorrowedPresetPayload({ ctx, settings, book, taskType });
+
   try {
     return await executeRoutedLLMRequest({
       ctx,
@@ -255,7 +260,7 @@ export async function callTavernLLM(
       systemPrompt,
       prompt,
       promptSegments,
-      presetPayload,
+      presetPayload: effectivePresetPayload,
       onStreamChunk,
       onFallbackWarn: (warnMsg) => notify('warning', warnMsg),
       onAbortableChange: toggleAbortBtn,

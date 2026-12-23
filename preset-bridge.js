@@ -39,6 +39,7 @@ export const DEFAULT_PRESET_BRIDGE_CONFIG = Object.freeze({
   sourcePresetName: PRESET_SOURCE_AUTO,
   systemPromptMode: 'replace_base',
   selectedEntryIds: [],
+  userCustomizedSelection: false,
   manualEmptySelection: false,
   useAssistantPrefill: true,
   customPrefillOverride: null,
@@ -69,6 +70,7 @@ export function normalizePresetBridgeConfig(raw) {
     sourcePresetName: String(base.sourcePresetName || PRESET_SOURCE_AUTO),
     systemPromptMode: base.systemPromptMode === 'append' ? 'append' : 'replace_base',
     selectedEntryIds: Array.isArray(base.selectedEntryIds) ? base.selectedEntryIds.map(String) : [],
+    userCustomizedSelection: Boolean(base.userCustomizedSelection),
     manualEmptySelection: Boolean(base.manualEmptySelection),
     useAssistantPrefill: base.useAssistantPrefill !== undefined ? Boolean(base.useAssistantPrefill) : true,
     customPrefillOverride:
@@ -213,13 +215,7 @@ export function resolveProseRoutePresetName(ctx, settings = null, taskType = 'co
   if (!ctx || !settings) return '';
   const overrides = settings.taskProfileOverrides || {};
   const specific = String(overrides[taskType] || '').trim();
-  let profileId = '';
-  if (specific && specific !== '__INHERIT__') {
-    profileId = specific === '__MAIN_API__' ? '' : specific;
-  } else {
-    profileId = String(settings.proseProfileId || '').trim();
-  }
-  if (!profileId) return '';
+  const isProse = taskType === 'continue' || taskType === 'rewrite' || taskType === 'insert';
 
   const cmReady = Boolean(
     ctx?.ConnectionManagerRequestService &&
@@ -229,11 +225,26 @@ export function resolveProseRoutePresetName(ctx, settings = null, taskType = 'co
 
   const rawProfiles = ctx?.extensionSettings?.connectionManager?.profiles;
   if (!Array.isArray(rawProfiles)) return '';
-  const found = rawProfiles.find(
-    (p) => p && String(p.id) === profileId && Boolean(String(p.api || '').trim())
-  );
-  if (!found) return '';
-  return String(found.preset || '').trim();
+
+  const candidateIds = [];
+  if (specific && specific !== '__INHERIT__') {
+    if (specific !== '__MAIN_API__') candidateIds.push(specific);
+  } else if (isProse) {
+    if (settings.proseProfileId) candidateIds.push(String(settings.proseProfileId).trim());
+  } else {
+    if (settings.utilityProfileId) candidateIds.push(String(settings.utilityProfileId).trim());
+    if (settings.proseProfileId) candidateIds.push(String(settings.proseProfileId).trim());
+  }
+
+  for (const pid of candidateIds) {
+    if (!pid) continue;
+    const found = rawProfiles.find(
+      (p) => p && String(p.id) === pid && Boolean(String(p.api || '').trim())
+    );
+    const presetName = String(found?.preset || '').trim();
+    if (presetName) return presetName;
+  }
+  return '';
 }
 
 /**
@@ -712,26 +723,11 @@ export function parsePresetPromptEntries(presetData) {
 }
 
 /**
- * 智能筛选适合长篇小说续写与改写的预设条目（v2.1.3）：
- * 1. 严格尊重原预设开关（!e.presetEnabled 一律不自动勾选）；
- * 2. 排除扮演抢话限制、玩家选项菜单与状态栏面板（category === 'rp'）；
- * 3. 自动保留原预设已启用的后置/深度 assistant 引导轮次（category === 'prefill'）、文风、免责、思维链与通用规范。
+ * 完整保留原预设中全部已启用条目（不做任何自动过滤，确保所有破限、免责与引导轮次 100% 生效）
  */
 export function recommendWritingEntryIds(entries) {
   if (!Array.isArray(entries)) return [];
-  return entries
-    .filter((e) => {
-      if (!e.presetEnabled) return false;
-      if (e.category === 'rp') return false;
-      return (
-        e.category === 'style' ||
-        e.category === 'jb' ||
-        e.category === 'cot' ||
-        e.category === 'general' ||
-        e.category === 'prefill'
-      );
-    })
-    .map((e) => e.identifier);
+  return entries.filter((e) => Boolean(e.presetEnabled)).map((e) => e.identifier);
 }
 
 /**
@@ -1304,12 +1300,14 @@ export function resolveEffectiveEntryIds(entries, bridgeConfig = null) {
     return { entryIds: [], isAutoSelected: false };
   }
   const cfg = normalizePresetBridgeConfig(bridgeConfig);
-  const validSaved = cfg.selectedEntryIds.filter((id) => entries.some((e) => e.identifier === id));
-  if (validSaved.length > 0) {
-    return { entryIds: validSaved, isAutoSelected: false };
-  }
-  if (cfg.manualEmptySelection) {
-    return { entryIds: [], isAutoSelected: false };
+  if (cfg.userCustomizedSelection) {
+    const validSaved = cfg.selectedEntryIds.filter((id) => entries.some((e) => e.identifier === id));
+    if (validSaved.length > 0) {
+      return { entryIds: validSaved, isAutoSelected: false };
+    }
+    if (cfg.manualEmptySelection) {
+      return { entryIds: [], isAutoSelected: false };
+    }
   }
   const autoIds = recommendWritingEntryIds(entries);
   return {
@@ -1354,11 +1352,7 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     presetApiName: '',
   };
 
-  // 物理隔离：仅正文创作主通道（continue / rewrite / insert）允许复用酒馆预设，后台提炼任务 100% 隔离
-  if (taskType !== 'continue' && taskType !== 'rewrite' && taskType !== 'insert') {
-    return emptyPayload;
-  }
-
+  // v4.0.2：全任务通道（正文续写/改写/插写 以及 拆书/摘要/世界书/文风/大纲等全部后台任务）统一携带完整预设与破限，绝不过滤丢弃
   const cfg = normalizePresetBridgeConfig(settings?.presetBridge);
   if (!cfg.enabled) {
     return emptyPayload;

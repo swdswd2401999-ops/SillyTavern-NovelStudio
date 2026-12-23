@@ -150,7 +150,9 @@ export function buildFinalMessagesAndRawPayload({
   presetPayload = null,
 }) {
   const meta = TASK_META[taskType] || TASK_META.continue;
-  const allowPreset = meta.channel === 'prose' && Boolean(presetPayload?.active);
+  // v4.0.2：全任务均允许携带用户完整预设与破限（不再屏蔽后台拆书/摘要/文风任务）
+  const allowPreset = Boolean(presetPayload?.active);
+  const isProseTask = meta.channel === 'prose';
 
   const cleanSys = String(systemPrompt || '').trim();
   const cleanUser = String(prompt || '').trim();
@@ -189,11 +191,13 @@ export function buildFinalMessagesAndRawPayload({
     messages.push({ role: role || 'system', content: c });
   };
 
-  if (cleanSys) {
-    pushRoleMsg('system', cleanSys);
-  }
-  for (const m of before) {
-    pushRoleMsg(m?.role || 'system', m?.content);
+  if (isProseTask) {
+    if (cleanSys) pushRoleMsg('system', cleanSys);
+    for (const m of before) pushRoleMsg(m?.role || 'system', m?.content);
+  } else {
+    // 拆书/提炼等后台任务：预设与破限条目置顶生效，紧接着放入本次 JSON/分析任务系统指令，确保破限与格式约束双生效
+    for (const m of before) pushRoleMsg(m?.role || 'system', m?.content);
+    if (cleanSys) pushRoleMsg('system', cleanSys);
   }
 
   const hasSegmentedLayout = Boolean(
@@ -203,6 +207,8 @@ export function buildFinalMessagesAndRawPayload({
   );
 
   if (!hasSegmentedLayout) {
+    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
+    for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
     pushRoleMsg('user', cleanUser);
   } else if (storyAssistant) {
     // v3.0 沉浸续接布局：背景档案(user) -> depth_deep -> 紧邻上文原文(assistant) -> depth_near -> 极简导演指令(user)
@@ -263,7 +269,9 @@ export function buildFinalMessagesAndRawPayload({
   const depthNearBlocks = depthNear.map((m) => String(m?.content || '').trim()).filter(Boolean);
   const afterBlocks = after.map((m) => String(m?.content || '').trim()).filter(Boolean);
 
-  const rawSystemPrompt = [cleanSys, ...beforeBlocks].filter(Boolean).join('\n\n');
+  const rawSystemPrompt = isProseTask
+    ? [cleanSys, ...beforeBlocks].filter(Boolean).join('\n\n')
+    : [...beforeBlocks, cleanSys].filter(Boolean).join('\n\n');
   let rawPrompt = '';
   if (hasSegmentedLayout) {
     const bg = String(promptSegments.backgroundBlock || '').trim();
@@ -273,7 +281,7 @@ export function buildFinalMessagesAndRawPayload({
       .filter(Boolean)
       .join('\n\n');
   } else {
-    rawPrompt = [cleanUser, ...afterBlocks].filter(Boolean).join('\n\n');
+    rawPrompt = [...depthDeepBlocks, ...depthNearBlocks, cleanUser, ...afterBlocks].filter(Boolean).join('\n\n');
   }
 
   return {
@@ -382,6 +390,63 @@ function stripTrailingAssistantMessages(msgs) {
   return copy;
 }
 
+function isTransientLLMError(err) {
+  const msg = String(err?.message || err || '').toLowerCase();
+  if (!msg) return false;
+  if (err?.name === 'AbortError' || msg.includes('abort') || msg.includes('手动中止')) return false;
+  return (
+    /\b(?:429|500|502|503|504|520|522|524)\b/.test(msg) ||
+    /no message generated|empty response|overloaded|rate\s*limit|bad gateway|gateway timeout|service unavailable|timed?\s*out|econnreset|failed to fetch|networkerror/i.test(
+      msg
+    )
+  );
+}
+
+function waitMsAbortable(ms, signal) {
+  const delay = Math.max(0, Number(ms) || 0);
+  if (delay === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('已手动中止当前生成请求'));
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, delay);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(new Error('已手动中止当前生成请求'));
+    };
+    const cleanup = () => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function runWithTransientRetry(fn, { maxRetries = 2, baseDelayMs = 1500, signal = null } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (signal?.aborted) throw new Error('已手动中止当前生成请求');
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries && isTransientLLMError(err)) {
+        const waitMs = baseDelayMs * (attempt + 1);
+        console.warn(`[NovelStudio] 检测到上游瞬时异常 (${err?.message || err})，${waitMs}ms 后自动第 ${attempt + 1} 次重试...`);
+        await waitMsAbortable(waitMs, signal);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export async function executeRoutedLLMRequest({
   ctx,
   settings,
@@ -393,6 +458,7 @@ export async function executeRoutedLLMRequest({
   presetPayload = null,
   skipRegexPostProcess = false,
   maxTokensOverride = null,
+  retryBaseDelayMs = 1500,
   onStreamChunk = null,
   onFallbackWarn = null,
   onAbortableChange = null,
@@ -539,16 +605,25 @@ export async function executeRoutedLLMRequest({
       activeAbortController = new AbortController();
       onAbortableChange?.(true);
       try {
-        try {
-          return await runCMAttempt(messages, rawPrefill);
-        } catch (firstErr) {
-          if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstErr)) {
-            console.info('[NovelStudio] 当前配置档接口不支持末尾 Assistant 预填充，已自动剥离末尾预填充重试');
-            const strippedMsgs = stripTrailingAssistantMessages(messages);
-            return await runCMAttempt(strippedMsgs, '');
-          }
-          throw firstErr;
-        }
+        return await runWithTransientRetry(
+          async () => {
+            try {
+              const out = await runCMAttempt(messages, rawPrefill);
+              if (!String(out || '').trim()) throw new Error('No message generated');
+              return out;
+            } catch (firstErr) {
+              if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstErr)) {
+                console.info('[NovelStudio] 当前配置档接口不支持末尾 Assistant 预填充，已自动剥离末尾预填充重试');
+                const strippedMsgs = stripTrailingAssistantMessages(messages);
+                const retryOut = await runCMAttempt(strippedMsgs, '');
+                if (!String(retryOut || '').trim()) throw new Error('No message generated');
+                return retryOut;
+              }
+              throw firstErr;
+            }
+          },
+          { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: activeAbortController.signal }
+        );
       } catch (err) {
         if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort')) {
           throw new Error('已手动中止当前生成请求');
@@ -576,15 +651,19 @@ export async function executeRoutedLLMRequest({
     throw new Error('酒馆主界面正在生成回复，请等待完成后再执行（或为工作台绑定独立的 Connection Manager 配置档）');
   }
 
+  const baseMainUtilMax = Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
+  const needsLargerMainJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency'].includes(taskType);
   const defaultMainMax =
     meta.channel === 'prose'
       ? Math.max(512, Number(settings?.proseMaxTokens) || 4096)
-      : Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
+      : needsLargerMainJsonBudget
+      ? Math.max(baseMainUtilMax, 4096)
+      : baseMainUtilMax;
   const mainMaxTokens = Number(maxTokensOverride) > 0 ? Number(maxTokensOverride) : defaultMainMax;
 
   const mainApiType = String(ctx?.mainApi || ctx?.main_api || '').trim().toLowerCase();
+  // v4.0.2：全任务主连接均优先走 ChatCompletionService，确保多轮破限预设消息栈与 4096+ max_tokens 完整生效
   const canUseMainChatService =
-    meta.channel === 'prose' &&
     Boolean(ctx?.ChatCompletionService) &&
     (typeof ctx.ChatCompletionService.processRequest === 'function' ||
       typeof ctx.ChatCompletionService.sendRequest === 'function') &&
@@ -659,16 +738,25 @@ export async function executeRoutedLLMRequest({
     activeAbortController = new AbortController();
     onAbortableChange?.(true);
     try {
-      try {
-        return await runCcsAttempt(messages, rawPrefill);
-      } catch (firstCcsErr) {
-        if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstCcsErr)) {
-          console.info('[NovelStudio] 主连接接口不支持末尾 Assistant 预填充，已自动剥离末尾预填充重试');
-          const strippedMsgs = stripTrailingAssistantMessages(messages);
-          return await runCcsAttempt(strippedMsgs, '');
-        }
-        throw firstCcsErr;
-      }
+      return await runWithTransientRetry(
+        async () => {
+          try {
+            const out = await runCcsAttempt(messages, rawPrefill);
+            if (!String(out || '').trim()) throw new Error('No message generated');
+            return out;
+          } catch (firstCcsErr) {
+            if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstCcsErr)) {
+              console.info('[NovelStudio] 主连接接口不支持末尾 Assistant 预填充，已自动剥离末尾预填充重试');
+              const strippedMsgs = stripTrailingAssistantMessages(messages);
+              const retryOut = await runCcsAttempt(strippedMsgs, '');
+              if (!String(retryOut || '').trim()) throw new Error('No message generated');
+              return retryOut;
+            }
+            throw firstCcsErr;
+          }
+        },
+        { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: activeAbortController.signal }
+      );
     } catch (ccsErr) {
       if (
         ccsErr?.message === '已手动中止当前生成请求' ||
@@ -740,16 +828,20 @@ export async function executeRoutedLLMRequest({
       }
     };
 
-    try {
-      rawOut = await invokeGenerateRaw(rawPrefill);
-    } catch (rawErr) {
-      if (rawPrefill && isTrailingAssistantIncompatibleError(rawErr)) {
-        console.info('[NovelStudio] generateRaw 接口不支持 prefill，已自动剥离预填充重试');
-        rawOut = await invokeGenerateRaw('');
-      } else {
-        throw rawErr;
-      }
-    }
+    rawOut = await runWithTransientRetry(
+      async () => {
+        try {
+          return await invokeGenerateRaw(rawPrefill);
+        } catch (rawErr) {
+          if (rawPrefill && isTrailingAssistantIncompatibleError(rawErr)) {
+            console.info('[NovelStudio] generateRaw 接口不支持 prefill，已自动剥离预填充重试');
+            return await invokeGenerateRaw('');
+          }
+          throw rawErr;
+        }
+      },
+      { maxRetries: 2, baseDelayMs: retryBaseDelayMs }
+    );
   } else if (typeof ctx.generateQuietPrompt === 'function') {
     rawOut = await ctx.generateQuietPrompt({
       quietPrompt: `${rawSystemPrompt}\n\n${rawPrompt}`,
