@@ -83,7 +83,20 @@ import {
   listConnectionProfiles,
   describeTaskRoute,
   testProfileConnectivity,
+  abortActiveRoutedRequest,
 } from './llm-router.js';
+
+import {
+  buildChapterIngestRequest,
+  parseChapterIngestResult,
+  applyChapterIngestResult,
+  normalizeIngestPool,
+  buildWorldInfoPolishRequest,
+  parseWorldInfoPolishResult,
+  buildSynopsisAndArcPlanRequest,
+  parseArcPlanResult,
+  createWhatIfForkBook,
+} from './book-pipeline.js';
 
 import {
   runtimeState,
@@ -119,6 +132,7 @@ import {
 
 import {
   buildWIExtractionRequest,
+  buildVolumeSummaryRequest,
   callTavernLLM,
   computeCurrentInspectorReport,
 } from './prompt-builder.js';
@@ -150,6 +164,8 @@ const importChaptersFromChatFloors = (...a) => workspaceActions.importChaptersFr
 const pushActiveChapterToChat = (...a) => workspaceActions.pushActiveChapterToChat?.(...a);
 
 const DRAWER_TITLES = Object.freeze({
+  ingest: '全书一键拆书向导（摘要 · 细纲 · 世界书 · 人物）',
+  planner: '大纲规划与任意章节魔改分叉',
   shelf: '书架、快照与导入导出',
   wi: '世界书提取与同步',
   consistency: '术语一致与批量改错名',
@@ -168,10 +184,12 @@ export function buildDrawerModalElement() {
         <div class="ns-sheet-header-left">
           <span id="ns-sheet-title" class="ns-sheet-title">工具抽屉</span>
           <div class="ns-sheet-switcher">
+            <button class="ns-sheet-pill" type="button" data-open-drawer="ingest">全书拆书</button>
+            <button class="ns-sheet-pill" type="button" data-open-drawer="planner">大纲/魔改</button>
             <button class="ns-sheet-pill" type="button" data-open-drawer="shelf">书架导入</button>
             <button class="ns-sheet-pill" type="button" data-open-drawer="wi">世界书</button>
             <button class="ns-sheet-pill" type="button" data-open-drawer="consistency">改错名</button>
-            <button class="ns-sheet-pill" type="button" data-open-drawer="settings">预设与设置</button>
+            <button class="ns-sheet-pill" type="button" data-open-drawer="settings">设置</button>
           </div>
         </div>
         <button id="ns-close-drawer-btn" class="ns-icon-btn" type="button" title="关闭 (Esc)">
@@ -180,6 +198,177 @@ export function buildDrawerModalElement() {
       </header>
 
       <div class="ns-sheet-body">
+        <!-- 抽屉 0：全书一键拆书向导（导入后自动打开 / 随时重开断点续跑） -->
+        <section id="ns-drawer-ingest" class="ns-drawer-pane ns-hidden" data-drawer-pane="ingest">
+          <div class="ns-card ns-stack-sm">
+            <div class="ns-row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong style="font-size:13.5px;">单章合并提炼流水线（1 章仅 1 次请求，省 75%+ 额度）</strong>
+                <div id="ns-ing-book-overview" style="font-size:12px; color:var(--ns-text-muted); margin-top:2px;"></div>
+              </div>
+              <span id="ns-ing-route-badge" class="ns-pill-tag ns-pill-accent">副通道</span>
+            </div>
+
+            <div class="ns-three-col">
+              <div>
+                <div class="ns-field-label"><span>拆书章节范围</span></div>
+                <select id="ns-ing-scope-select" class="ns-select">
+                  <option value="all">全部有效章节</option>
+                  <option value="imported">刚导入的章节</option>
+                  <option value="missing">仅缺失摘要或细纲的章节</option>
+                  <option value="custom">自定义章节区间</option>
+                </select>
+              </div>
+              <div id="ns-ing-custom-range-wrap" class="ns-hidden">
+                <div class="ns-field-label"><span>起止章号（含首尾）</span></div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input id="ns-ing-from-ch" class="ns-input" type="number" min="1" value="1" />
+                  <span style="color:var(--ns-text-muted);">~</span>
+                  <input id="ns-ing-to-ch" class="ns-input" type="number" min="1" value="20" />
+                </div>
+              </div>
+              <div>
+                <div class="ns-field-label"><span>写入目标世界书</span></div>
+                <div style="display:flex; gap:5px;">
+                  <select id="ns-ing-wi-book-select" class="ns-select"></select>
+                  <button id="ns-ing-create-book-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="按当前书名新建并绑定专属世界书">+新建</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ns-ing-checks-box">
+              <div class="ns-field-label"><span>自由勾选本次要提取的内容</span></div>
+              <div class="ns-ing-checks-grid">
+                <label class="ns-inline-check"><input id="ns-ing-cb-summary" type="checkbox" checked /> 每章前情摘要</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-outline" type="checkbox" checked /> 每章结构化细纲</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-wi" type="checkbox" checked /> 全书世界书（自动跨章合并去重）</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-chars" type="checkbox" checked /> 人物实时状态卡</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-threads" type="checkbox" checked /> 伏笔与未解线索</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-synopsis" type="checkbox" checked /> 拆完自动归纳全书总纲</label>
+                <label class="ns-inline-check"><input id="ns-ing-cb-voice" type="checkbox" checked /> 自动提炼原著文风标本</label>
+                <label class="ns-inline-check" title="勾选后，若章节已有摘要或细纲不会覆盖原值，但仍会继续补充世界书/人物"><input id="ns-ing-skip-existing-cb" type="checkbox" checked /> 保留已有摘要/细纲不覆盖</label>
+              </div>
+            </div>
+
+            <div class="ns-row-between" style="flex-wrap:wrap; gap:8px; padding-top:4px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="ns-ing-start-btn" class="ns-btn ns-btn-primary" type="button">${iconSvg('play', true)}<span>开始全书拆书</span></button>
+                <button id="ns-ing-pause-btn" class="ns-btn ns-btn-subtle ns-hidden" type="button">${iconSvg('pause', true)}<span>本章后暂停</span></button>
+                <button id="ns-ing-stop-btn" class="ns-btn ns-btn-danger ns-hidden" type="button">立即中止</button>
+                <button id="ns-ing-retry-failed-btn" class="ns-btn ns-btn-subtle ns-hidden" type="button">重试失败章</button>
+              </div>
+              <span id="ns-ing-stats-pill" style="font-size:12px; color:var(--ns-text-secondary);"></span>
+            </div>
+
+            <div id="ns-ing-progress-wrap" class="ns-ing-progress-wrap ns-hidden">
+              <div class="ns-row-between" style="font-size:12px;">
+                <span id="ns-ing-progress-text">准备中...</span>
+                <span id="ns-ing-progress-pct" style="font-weight:600; color:var(--ns-accent);">0%</span>
+              </div>
+              <div class="ns-progress-track"><div id="ns-ing-progress-bar" class="ns-progress-fill" style="width:0%;"></div></div>
+              <div id="ns-ing-log-list" class="ns-ing-log-list"></div>
+            </div>
+          </div>
+
+          <div class="ns-card ns-stack-sm">
+            <div class="ns-row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <strong id="ns-ing-pool-title" style="font-size:13px;">全书聚合世界书候选池（0 条）</strong>
+                <div style="font-size:11.5px; color:var(--ns-text-muted);">拆书每完成一章自动落盘保存，刷新不丢失；同名/重叠关键词条目已自动合并去重。</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="ns-ing-polish-wi-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="让副通道对跨章拼接的碎片条目做一次深度去重与润色压缩">${iconSvg('sparkles', true)} AI 精炼合并</button>
+                <button id="ns-ing-pool-select-all-btn" class="ns-text-link" type="button">全选</button>
+                <button id="ns-ing-pool-clear-btn" class="ns-text-link" type="button" style="color:var(--ns-danger);">清空池</button>
+                <button id="ns-ing-sync-wi-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button" disabled>一键写入绑定世界书</button>
+              </div>
+            </div>
+            <div id="ns-ing-pool-list" class="ns-stack-sm"></div>
+          </div>
+        </section>
+
+        <!-- 抽屉 0.5：大纲规划与任意章节魔改分叉 -->
+        <section id="ns-drawer-planner" class="ns-drawer-pane ns-hidden" data-drawer-pane="planner">
+          <div class="ns-sub-bar">
+            <div class="ns-segmented">
+              <button id="ns-plan-seg-outline" class="ns-seg-btn ns-active" type="button">全书总纲与后续规划</button>
+              <button id="ns-plan-seg-fork" class="ns-seg-btn" type="button">任意章节魔改分叉 (What-If)</button>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button id="ns-plan-gen-synopsis-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">${iconSvg('sparkles', true)} AI 归纳全书总纲</button>
+              <button id="ns-plan-archive-vols-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">补全分卷归档</button>
+            </div>
+          </div>
+
+          <div id="ns-plan-outline-view" class="ns-stack">
+            <div class="ns-card ns-stack-sm">
+              <div class="ns-field-label"><span>全书总纲与核心冲突（常驻续写顶层上下文）</span></div>
+              <textarea id="ns-plan-synopsis-input" class="ns-textarea" rows="3" placeholder="概括全书世界观、主角目标与核心冲突（或点右上「AI 归纳全书总纲」一键提炼）..."></textarea>
+            </div>
+
+            <div class="ns-card ns-stack-sm">
+              <div class="ns-row-between" style="flex-wrap:wrap; gap:8px;">
+                <strong style="font-size:13px;">AI 续写后续章节大纲</strong>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <select id="ns-plan-count-select" class="ns-select" style="width:auto;">
+                    <option value="3">接下来 3 章</option>
+                    <option value="5" selected>接下来 5 章</option>
+                    <option value="8">接下来 8 章</option>
+                    <option value="10">接下来 10 章</option>
+                  </select>
+                  <button id="ns-plan-gen-next-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">${iconSvg('sparkles', true)} 生成后续大纲</button>
+                </div>
+              </div>
+              <input id="ns-plan-direction-input" class="ns-input" type="text" placeholder="可选：输入你想要的后续剧情走向、新角色登场或高潮事件（留空则顺前文自然推进）..." />
+              <div id="ns-plan-preview-wrap" class="ns-stack-sm ns-hidden">
+                <div class="ns-row-between">
+                  <span style="font-size:12px; color:var(--ns-gold);">已规划后续新章草案（可直接微调标题与细纲）：</span>
+                  <button id="ns-plan-apply-next-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button">一键批量追加为新章节</button>
+                </div>
+                <div id="ns-plan-preview-list" class="ns-stack-sm"></div>
+              </div>
+            </div>
+
+            <div class="ns-stack-sm">
+              <div class="ns-field-label"><span id="ns-plan-timeline-title">全书章节细纲时间轴</span></div>
+              <div id="ns-plan-timeline-list" class="ns-stack-sm"></div>
+            </div>
+          </div>
+
+          <div id="ns-plan-fork-view" class="ns-stack ns-hidden">
+            <div class="ns-card ns-stack">
+              <div>
+                <strong style="font-size:13.5px;">从任意章节创建「魔改分叉平行世界线」</strong>
+                <div style="font-size:12px; color:var(--ns-text-muted); margin-top:3px;">
+                  自动完整保留第 1 ~ N 章的原著前情、摘要、世界书绑定、词表与人物状态卡，克隆为一本独立分叉新书并剪除后续原著章节——原书毫发无损，续写时持续锁定你的魔改硬前提。
+                </div>
+              </div>
+              <div class="ns-two-col">
+                <div>
+                  <div class="ns-field-label"><span>选择分叉起始章节（从哪一章开始改写）</span></div>
+                  <select id="ns-fork-chapter-select" class="ns-select"></select>
+                </div>
+                <div>
+                  <div class="ns-field-label"><span>分叉新书书名</span></div>
+                  <input id="ns-fork-title-input" class="ns-input" type="text" placeholder="例如：剑来 · 廊桥反杀线" />
+                </div>
+              </div>
+              <div>
+                <div class="ns-field-label"><span>魔改分叉核心设定（改变命运的关键转折 / 换CP / 改结局 / 新金手指）</span></div>
+                <textarea id="ns-fork-premise-input" class="ns-textarea" rows="3" placeholder="例如：主角在本章提前识破反派布局，没有交出秘宝，反而联手宿敌反杀并提前离开小镇..."></textarea>
+              </div>
+              <label class="ns-inline-check" style="font-size:12.5px;">
+                <input id="ns-fork-keep-prose-cb" type="checkbox" />
+                <span>保留该分叉章原有正文（不勾选则清空该章正文以便全新重写，第 1 ~ N-1 章正文始终完整保留）</span>
+              </label>
+              <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                <button id="ns-fork-create-btn" class="ns-btn ns-btn-subtle" type="button">${iconSvg('gitBranch', true)} 创建独立分叉新书</button>
+                <button id="ns-fork-create-plan-btn" class="ns-btn ns-btn-primary" type="button">${iconSvg('sparkles', true)} 创建分叉并规划后续 5 章</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- 抽屉 1：书架、快照、本地导入导出与聊天楼层 -->
         <section id="ns-drawer-shelf" class="ns-drawer-pane" data-drawer-pane="shelf">
           <div class="ns-sub-bar">
@@ -254,9 +443,15 @@ export function buildDrawerModalElement() {
               <div class="ns-field-label"><span id="ns-import-preview-summary">分章预览：等待载入内容...</span></div>
               <div id="ns-import-preview-list" class="ns-preview-list"></div>
             </div>
-            <div style="display:flex; justify-content:flex-end; gap:8px;">
-              <button id="ns-import-append-btn" class="ns-btn ns-btn-subtle" type="button">追加至当前小说</button>
-              <button id="ns-import-newbook-btn" class="ns-btn ns-btn-primary" type="button">作为新小说上架</button>
+            <div class="ns-row-between" style="flex-wrap:wrap; gap:8px;">
+              <label class="ns-inline-check" style="font-size:12.5px; color:var(--ns-text-main);">
+                <input id="ns-import-auto-ingest-cb" type="checkbox" checked />
+                <span>导入后立即打开「全书拆书向导」（可自由勾选批量提取每章摘要、细纲与全书世界书）</span>
+              </label>
+              <div style="display:flex; gap:8px;">
+                <button id="ns-import-append-btn" class="ns-btn ns-btn-subtle" type="button">追加至当前小说</button>
+                <button id="ns-import-newbook-btn" class="ns-btn ns-btn-primary" type="button">作为新小说上架</button>
+              </div>
             </div>
           </div>
 
@@ -317,7 +512,8 @@ export function buildDrawerModalElement() {
                 <label class="ns-inline-check"><input type="checkbox" class="ns-wi-cat-cb" value="物品" checked /> 物品/功法</label>
                 <label class="ns-inline-check"><input type="checkbox" class="ns-wi-cat-cb" value="设定" checked /> 势力/设定</label>
               </div>
-              <div style="display:flex; gap:6px;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="ns-wi-open-ingest-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">${iconSvg('layers', true)} 全书批量拆书提取</button>
                 <button id="ns-wi-add-manual-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">+ 手动条目</button>
                 <button id="ns-wi-run-extract-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">从当前章提取设定</button>
               </div>
@@ -620,7 +816,7 @@ export function buildDrawerModalElement() {
 /* ---------------- 抽屉显隐与子页切换 ---------------- */
 
 export async function openStudioDrawer(drawerName = 'shelf', subTab = '') {
-  const valid = ['shelf', 'wi', 'consistency', 'settings'].includes(drawerName) ? drawerName : 'shelf';
+  const valid = ['ingest', 'planner', 'shelf', 'wi', 'consistency', 'settings'].includes(drawerName) ? drawerName : 'shelf';
   runtimeState.activeDrawer = valid;
 
   const titleEl = document.getElementById('ns-sheet-title');
@@ -633,7 +829,12 @@ export async function openStudioDrawer(drawerName = 'shelf', subTab = '') {
     pane.classList.toggle('ns-hidden', pane.dataset.drawerPane !== valid);
   });
 
-  if (valid === 'shelf') {
+  if (valid === 'ingest') {
+    await renderIngestDrawer(subTab || '');
+  } else if (valid === 'planner') {
+    switchPlannerSubView(subTab || 'outline');
+    renderPlannerDrawer();
+  } else if (valid === 'shelf') {
     switchShelfSubView(subTab || 'books');
     if ((subTab || 'books') === 'books') await renderShelfAndSnapshots();
   } else if (valid === 'wi') {
@@ -650,6 +851,15 @@ export async function openStudioDrawer(drawerName = 'shelf', subTab = '') {
   }
 
   document.getElementById('ns-drawer-modal')?.classList.remove('ns-hidden');
+}
+
+export async function openForkDrawerForChapter(chapterId) {
+  await openStudioDrawer('planner', 'fork');
+  const sel = document.getElementById('ns-fork-chapter-select');
+  if (sel && chapterId) {
+    sel.value = chapterId;
+    syncDefaultForkTitle();
+  }
 }
 
 export function closeStudioDrawer() {
@@ -727,7 +937,7 @@ export async function renderShelfAndSnapshots() {
       return `
         <div class="ns-card ${isCur ? 'ns-card-highlight' : ''}">
           <div class="ns-row-between">
-            <strong style="font-size:13px;">《${escapeHtml(meta.bookTitle)}》${isCur ? ' <span class="ns-pill-tag ns-pill-accent">当前</span>' : ''}</strong>
+            <strong style="font-size:13px;">《${escapeHtml(meta.bookTitle)}》${isCur ? ' <span class="ns-pill-tag ns-pill-accent">当前</span>' : ''}${meta.forkOriginLabel ? ` <span class="ns-pill-tag ns-pill-gold" title="${escapeHtml(meta.forkOriginLabel)}">魔改分叉</span>` : ''}</strong>
             <span style="font-size:11px; color:var(--ns-text-muted);">${formatTime(meta.updatedAt)}</span>
           </div>
           <div style="font-size:11.5px; color:var(--ns-text-secondary);">
@@ -915,6 +1125,7 @@ async function applyImportResult(asNewBookOnShelf = false) {
   }
 
   const fileName = (runtimeState.importFileName || '').replace(/\.(txt|md|markdown|json)$/i, '');
+  const shouldOpenIngest = Boolean(document.getElementById('ns-import-auto-ingest-cb')?.checked);
 
   if (asNewBookOnShelf) {
     const newBook = createDefaultBook(fileName || '导入小说', getDefaultBoundWorldName());
@@ -925,9 +1136,15 @@ async function applyImportResult(asNewBookOnShelf = false) {
     await dbSaveBook(newBook);
     await dbCreateSnapshot(newBook, '长文导入建书快照', getSettings().maxSnapshotsPerBook);
     await switchBookFromShelf(newBook.bookId);
+    runtimeState.ingest.lastImportedIds = newBook.chapters.map((c) => c.id);
     clearImportBuffer();
-    closeStudioDrawer();
-    notify('success', `已作为新书《${newBook.bookTitle}》上架（共 ${newBook.chapters.length} 章）`);
+    if (shouldOpenIngest) {
+      await openStudioDrawer('ingest', 'imported');
+      notify('success', `《${newBook.bookTitle}》已上架（${newBook.chapters.length} 章），可直接勾选批量提取摘要/细纲与全书世界书`);
+    } else {
+      closeStudioDrawer();
+      notify('success', `已作为新书《${newBook.bookTitle}》上架（共 ${newBook.chapters.length} 章）`);
+    }
     return;
   }
 
@@ -952,11 +1169,17 @@ async function applyImportResult(asNewBookOnShelf = false) {
   recomputeBookWordCache(book);
   runtimeState.activeChapterId = assigned[0].id;
   book.activeChapterId = assigned[0].id;
+  runtimeState.ingest.lastImportedIds = assigned.map((c) => c.id);
   saveCurrentBookDebounced();
   clearImportBuffer();
-  closeStudioDrawer();
   await renderStudioAll();
-  notify('success', `已导入 ${assigned.length} 章至当前小说`);
+  if (shouldOpenIngest) {
+    await openStudioDrawer('ingest', 'imported');
+    notify('success', `已导入 ${assigned.length} 章，可直接勾选执行拆书提炼`);
+  } else {
+    closeStudioDrawer();
+    notify('success', `已导入 ${assigned.length} 章至当前小说`);
+  }
 }
 
 function refreshExportPreview() {
@@ -1981,6 +2204,796 @@ async function renderDebugInspector() {
     .join('');
 }
 
+/* ---------------- 0. 全书一键拆书向导与跨章世界书聚合 ---------------- */
+
+function getIngestOptionsFromUI() {
+  return {
+    scope: document.getElementById('ns-ing-scope-select')?.value || 'all',
+    fromCh: Math.max(1, Number(document.getElementById('ns-ing-from-ch')?.value) || 1),
+    toCh: Math.max(1, Number(document.getElementById('ns-ing-to-ch')?.value) || 9999),
+    extractSummary: Boolean(document.getElementById('ns-ing-cb-summary')?.checked),
+    extractOutline: Boolean(document.getElementById('ns-ing-cb-outline')?.checked),
+    extractWorldInfo: Boolean(document.getElementById('ns-ing-cb-wi')?.checked),
+    extractCharacters: Boolean(document.getElementById('ns-ing-cb-chars')?.checked),
+    extractThreads: Boolean(document.getElementById('ns-ing-cb-threads')?.checked),
+    autoSynopsis: Boolean(document.getElementById('ns-ing-cb-synopsis')?.checked),
+    autoVoice: Boolean(document.getElementById('ns-ing-cb-voice')?.checked),
+    overwriteExisting: !Boolean(document.getElementById('ns-ing-skip-existing-cb')?.checked),
+  };
+}
+
+function resolveIngestTargetChapters(book, retryFailedOnly = false) {
+  const chapters = Array.isArray(book?.chapters) ? book.chapters : [];
+  if (retryFailedOnly) {
+    const failedSet = new Set(runtimeState.ingest.failedChapterIds || []);
+    return chapters.filter((c) => failedSet.has(c.id) && getChapterWordsFast(c) >= 40);
+  }
+  const opts = getIngestOptionsFromUI();
+  let list = chapters;
+  if (opts.scope === 'imported' && runtimeState.ingest.lastImportedIds?.length) {
+    const impSet = new Set(runtimeState.ingest.lastImportedIds);
+    list = chapters.filter((c) => impSet.has(c.id));
+  } else if (opts.scope === 'missing') {
+    list = chapters.filter((c) => !c.summary?.trim() || !c.outline?.trim());
+  } else if (opts.scope === 'custom') {
+    const startIdx = Math.max(0, Math.min(opts.fromCh, opts.toCh) - 1);
+    const endIdx = Math.min(chapters.length, Math.max(opts.fromCh, opts.toCh));
+    list = chapters.slice(startIdx, endIdx);
+  }
+  return list.filter((c) => getChapterWordsFast(c) >= 40);
+}
+
+async function refreshIngestWorldBookSelect() {
+  const sel = document.getElementById('ns-ing-wi-book-select');
+  if (!sel) return;
+  const book = getCurrentBook();
+  const books = listAvailableWorldBooks();
+  const preferred = book.linkedWorldBook || getDefaultBoundWorldName() || books[0] || '';
+  sel.innerHTML = books.length
+    ? books
+        .map((n) => `<option value="${escapeHtml(n)}" ${n === preferred ? 'selected' : ''}>${escapeHtml(n)}</option>`)
+        .join('')
+    : '<option value="">（写入时将自动按书名新建世界书）</option>';
+  if (preferred && book.linkedWorldBook !== preferred) {
+    book.linkedWorldBook = preferred;
+    saveCurrentBookDebounced();
+  }
+}
+
+function renderIngestProgressUI() {
+  const book = getCurrentBook();
+  const st = runtimeState.ingest;
+  const wrap = document.getElementById('ns-ing-progress-wrap');
+  const textEl = document.getElementById('ns-ing-progress-text');
+  const pctEl = document.getElementById('ns-ing-progress-pct');
+  const barEl = document.getElementById('ns-ing-progress-bar');
+  const logEl = document.getElementById('ns-ing-log-list');
+  const startBtn = document.getElementById('ns-ing-start-btn');
+  const pauseBtn = document.getElementById('ns-ing-pause-btn');
+  const stopBtn = document.getElementById('ns-ing-stop-btn');
+  const retryBtn = document.getElementById('ns-ing-retry-failed-btn');
+  const statsEl = document.getElementById('ns-ing-stats-pill');
+
+  const sumCnt = book.chapters.filter((c) => c.summary?.trim()).length;
+  const outCnt = book.chapters.filter((c) => c.outline?.trim()).length;
+  const chrCnt = (book.characterCards || []).length;
+  const poolCnt = (book.ingestPool || []).length;
+  if (statsEl) {
+    statsEl.textContent = `已有摘要 ${sumCnt}/${book.chapters.length} · 细纲 ${outCnt}/${book.chapters.length} · 角色 ${chrCnt} · 世界书池 ${poolCnt} 条`;
+  }
+
+  if (startBtn) {
+    startBtn.disabled = st.running || runtimeState.isGenerating;
+    startBtn.innerHTML = `${iconSvg('play', true)}<span>${st.paused ? '继续拆书' : '开始全书拆书'}</span>`;
+  }
+  if (pauseBtn) {
+    pauseBtn.classList.toggle('ns-hidden', !st.running);
+    pauseBtn.disabled = st.paused;
+    pauseBtn.innerHTML = `${iconSvg('pause', true)}<span>${st.paused ? '等待本章结束暂停...' : '本章后暂停'}</span>`;
+  }
+  if (stopBtn) stopBtn.classList.toggle('ns-hidden', !st.running);
+  if (retryBtn) {
+    const failedN = (st.failedChapterIds || []).length;
+    retryBtn.classList.toggle('ns-hidden', st.running || failedN === 0);
+    retryBtn.textContent = `重试失败章 (${failedN})`;
+  }
+
+  const hasActivity = st.running || st.completedCount > 0 || (st.logs && st.logs.length > 0);
+  if (wrap) wrap.classList.toggle('ns-hidden', !hasActivity);
+  if (hasActivity) {
+    const pct = st.totalTarget > 0 ? Math.min(100, Math.round((st.completedCount / st.totalTarget) * 100)) : 0;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (barEl) barEl.style.width = `${pct}%`;
+    if (textEl) {
+      textEl.textContent = st.running
+        ? `正在拆解 (${st.completedCount}/${st.totalTarget})：${st.currentChapterTitle || '...'}`
+        : st.paused
+        ? `已安全暂停于断点 (${st.completedCount}/${st.totalTarget})，随时可点「继续拆书」`
+        : `拆书任务已结束（完成 ${st.completedCount}/${st.totalTarget} 章）`;
+    }
+    if (logEl) {
+      logEl.innerHTML = (st.logs || [])
+        .slice(-30)
+        .map((line) => `<div class="ns-ing-log-line ${line.type === 'error' ? 'ns-log-err' : line.type === 'ok' ? 'ns-log-ok' : ''}">${escapeHtml(line.text)}</div>`)
+        .join('');
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+  }
+}
+
+function renderIngestPoolList() {
+  const book = getCurrentBook();
+  book.ingestPool = normalizeIngestPool(book.ingestPool, uid);
+  const pool = book.ingestPool;
+
+  const titleEl = document.getElementById('ns-ing-pool-title');
+  const listEl = document.getElementById('ns-ing-pool-list');
+  const syncBtn = document.getElementById('ns-ing-sync-wi-btn');
+  const polishBtn = document.getElementById('ns-ing-polish-wi-btn');
+
+  const checkedCount = pool.filter((e) => e.checked).length;
+  if (titleEl) titleEl.textContent = `全书聚合世界书候选池（共 ${pool.length} 条 · 已勾选 ${checkedCount} 条）`;
+  if (syncBtn) {
+    syncBtn.disabled = checkedCount === 0 || runtimeState.isGenerating || runtimeState.ingest.running;
+    syncBtn.textContent = checkedCount > 0 ? `一键写入 ${checkedCount} 条至世界书` : '一键写入绑定世界书';
+  }
+  if (polishBtn) {
+    polishBtn.disabled = pool.length < 2 || runtimeState.isGenerating || runtimeState.ingest.running;
+  }
+  if (!listEl) return;
+
+  if (!pool.length) {
+    listEl.innerHTML = '<div class="ns-empty-box">尚无聚合世界书条目。勾选上方「全书世界书」并点击「开始全书拆书」，各章提取的设定将在此自动合并去重。</div>';
+    return;
+  }
+
+  listEl.innerHTML = pool
+    .map(
+      (item, idx) => `
+      <div class="ns-card" data-pidx="${idx}">
+        <div class="ns-row-between" style="flex-wrap:wrap; gap:6px;">
+          <label class="ns-inline-check" style="font-weight:600; font-size:12.5px;">
+            <input type="checkbox" class="ns-ing-pool-cb" data-pidx="${idx}" ${item.checked ? 'checked' : ''} />
+            <span>[${escapeHtml(item.category)}] ${escapeHtml(item.name)}</span>
+          </label>
+          <div style="display:flex; gap:6px; align-items:center;">
+            ${
+              item.sourceChapters?.length
+                ? `<span class="ns-pill-tag ns-pill-gold" title="${escapeHtml(item.sourceChapters.join(' / '))}">出自 ${item.sourceChapters.length} 章</span>`
+                : ''
+            }
+            <button class="ns-icon-btn ns-ing-pool-del" type="button" data-pidx="${idx}" title="移除此条目">${iconSvg('close', true)}</button>
+          </div>
+        </div>
+        <div class="ns-wi-fields-row">
+          <select class="ns-select ns-ing-pool-cat" data-pidx="${idx}">
+            ${['角色', '地点', '物品', '设定'].map((c) => `<option value="${c}" ${item.category === c ? 'selected' : ''}>${c}</option>`).join('')}
+          </select>
+          <input class="ns-input ns-ing-pool-name" type="text" data-pidx="${idx}" value="${escapeHtml(item.name)}" placeholder="标准名称" />
+          <input class="ns-input ns-ing-pool-keys" type="text" data-pidx="${idx}" value="${escapeHtml((item.keys || []).join(', '))}" placeholder="关键词（逗号分隔）" />
+          <select class="ns-select ns-ing-pool-const" data-pidx="${idx}">
+            <option value="keyword" ${!item.constant ? 'selected' : ''}>关键词触发</option>
+            <option value="constant" ${item.constant ? 'selected' : ''}>常驻激活</option>
+          </select>
+        </div>
+        <textarea class="ns-textarea ns-ing-pool-content" rows="2" data-pidx="${idx}">${escapeHtml(item.content)}</textarea>
+      </div>
+    `
+    )
+    .join('');
+
+  listEl.querySelectorAll('.ns-ing-pool-cb').forEach((el) =>
+    el.addEventListener('change', () => {
+      book.ingestPool[Number(el.dataset.pidx)].checked = el.checked;
+      saveCurrentBookDebounced();
+      renderIngestPoolList();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-del').forEach((el) =>
+    el.addEventListener('click', () => {
+      book.ingestPool.splice(Number(el.dataset.pidx), 1);
+      saveCurrentBookDebounced();
+      renderIngestPoolList();
+      renderIngestProgressUI();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-cat').forEach((el) =>
+    el.addEventListener('change', () => {
+      book.ingestPool[Number(el.dataset.pidx)].category = el.value;
+      saveCurrentBookDebounced();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-name').forEach((el) =>
+    el.addEventListener('input', () => {
+      book.ingestPool[Number(el.dataset.pidx)].name = el.value;
+      saveCurrentBookDebounced();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-keys').forEach((el) =>
+    el.addEventListener('input', () => {
+      book.ingestPool[Number(el.dataset.pidx)].keys = el.value.split(/[,，、]+/).map((s) => s.trim()).filter(Boolean);
+      saveCurrentBookDebounced();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-const').forEach((el) =>
+    el.addEventListener('change', () => {
+      book.ingestPool[Number(el.dataset.pidx)].constant = el.value === 'constant';
+      saveCurrentBookDebounced();
+    })
+  );
+  listEl.querySelectorAll('.ns-ing-pool-content').forEach((el) =>
+    el.addEventListener('input', () => {
+      book.ingestPool[Number(el.dataset.pidx)].content = el.value;
+      saveCurrentBookDebounced();
+    })
+  );
+}
+
+export async function renderIngestDrawer(presetScope = '') {
+  const book = getCurrentBook();
+  const overviewEl = document.getElementById('ns-ing-book-overview');
+  const routeEl = document.getElementById('ns-ing-route-badge');
+  const scopeSel = document.getElementById('ns-ing-scope-select');
+  const fromEl = document.getElementById('ns-ing-from-ch');
+  const toEl = document.getElementById('ns-ing-to-ch');
+  const customWrap = document.getElementById('ns-ing-custom-range-wrap');
+
+  const validChCount = book.chapters.filter((c) => getChapterWordsFast(c) >= 40).length;
+  if (overviewEl) {
+    overviewEl.textContent = `《${book.bookTitle}》 · 共 ${book.chapters.length} 章（有效正文 ${validChCount} 章，总计 ${formatWordCount(getBookTotalWordsFast(book))}）`;
+  }
+  if (routeEl) {
+    const route = describeTaskRoute(getSTContext(), getSettings(), 'ingest');
+    routeEl.textContent = `当前通道：${route.badgeText}`;
+  }
+  if (fromEl) {
+    fromEl.max = String(Math.max(1, book.chapters.length));
+    if (Number(fromEl.value) > book.chapters.length) fromEl.value = '1';
+  }
+  if (toEl) {
+    toEl.max = String(Math.max(1, book.chapters.length));
+    toEl.value = String(Math.max(1, book.chapters.length));
+  }
+  if (scopeSel) {
+    const importedOpt = [...scopeSel.options].find((o) => o.value === 'imported');
+    const impLen = (runtimeState.ingest.lastImportedIds || []).filter((id) => book.chapters.some((c) => c.id === id)).length;
+    if (importedOpt) {
+      importedOpt.textContent = impLen > 0 ? `刚导入的章节 (${impLen} 章)` : '刚导入的章节（暂无）';
+      importedOpt.disabled = impLen === 0;
+    }
+    if (presetScope === 'imported' && impLen > 0) scopeSel.value = 'imported';
+    else if (scopeSel.value === 'imported' && impLen === 0) scopeSel.value = 'all';
+    if (customWrap) customWrap.classList.toggle('ns-hidden', scopeSel.value !== 'custom');
+  }
+
+  await refreshIngestWorldBookSelect();
+  renderIngestProgressUI();
+  renderIngestPoolList();
+}
+
+async function runBookIngestionLoop(retryFailedOnly = false) {
+  if (runtimeState.ingest.running || runtimeState.isGenerating) return;
+  const book = getCurrentBook();
+  const opts = getIngestOptionsFromUI();
+
+  const needPerChapter =
+    opts.extractSummary || opts.extractOutline || opts.extractWorldInfo || opts.extractCharacters || opts.extractThreads;
+  if (!needPerChapter && !opts.autoSynopsis && !opts.autoVoice) {
+    return notify('warning', '请至少勾选一项要提取的内容');
+  }
+
+  const targets = resolveIngestTargetChapters(book, retryFailedOnly);
+  if (needPerChapter && !targets.length) {
+    return notify('info', '所选范围内没有符合条件（>= 40 字）的章节需要拆解');
+  }
+
+  const st = runtimeState.ingest;
+  st.running = true;
+  st.paused = false;
+  st.cancelRequested = false;
+  st.totalTarget = targets.length;
+  st.completedCount = 0;
+  st.currentChapterTitle = '';
+  if (!retryFailedOnly) st.failedChapterIds = [];
+  st.logs = [{ type: 'info', text: `开始全书拆书任务：目标 ${targets.length} 章` }];
+
+  const route = describeTaskRoute(getSTContext(), getSettings(), 'ingest');
+  setGeneratingUI(true, `[${route.badgeText}] 全书拆书中 (0/${targets.length})...`);
+  renderIngestProgressUI();
+  renderIngestPoolList();
+
+  let successCount = 0;
+  let skippedCount = 0;
+  const nextFailed = [];
+
+  try {
+    if (needPerChapter) {
+      for (let i = 0; i < targets.length; i++) {
+        if (st.paused || st.cancelRequested) break;
+        const ch = targets[i];
+        st.currentChapterTitle = ch.title;
+
+        // 仅提取摘要/细纲且不覆盖、且本章两项都齐全时直接跳过省额度
+        const onlySumOut = !opts.extractWorldInfo && !opts.extractCharacters && !opts.extractThreads;
+        const sumSatisfied = !opts.extractSummary || Boolean(ch.summary?.trim());
+        const outSatisfied = !opts.extractOutline || Boolean(ch.outline?.trim());
+        if (onlySumOut && !opts.overwriteExisting && sumSatisfied && outSatisfied) {
+          skippedCount++;
+          st.completedCount++;
+          st.logs.push({ type: 'info', text: `↷ 跳过「${ch.title}」（已有摘要与细纲）` });
+          renderIngestProgressUI();
+          continue;
+        }
+
+        setGeneratingUI(true, `[${route.badgeText}] 全书拆书 (${i + 1}/${targets.length})：${ch.title}...`);
+        renderIngestProgressUI();
+
+        try {
+          const req = buildChapterIngestRequest(book, ch, opts);
+          const raw = await callTavernLLM(req, 'ingest');
+          const parsed = parseChapterIngestResult(raw);
+          const res = applyChapterIngestResult(book, ch, parsed, opts, uid);
+          await dbSaveBook(book);
+          successCount++;
+          st.completedCount++;
+          const parts = [];
+          if (res.summaryUpdated) parts.push('摘要✓');
+          if (res.outlineUpdated) parts.push('细纲✓');
+          if (res.charactersUpdated) parts.push(`角色+${res.charactersUpdated}`);
+          if (res.threadsAdded || res.threadsUpdated) parts.push(`线索+${res.threadsAdded + res.threadsUpdated}`);
+          if (res.worldAddedOrMerged) parts.push(`世界书+${res.worldAddedOrMerged}`);
+          st.logs.push({ type: 'ok', text: `✓ ${ch.title}：${parts.join(' · ') || '已完成'}` });
+        } catch (err) {
+          if (st.cancelRequested) {
+            st.logs.push({ type: 'info', text: `■ 已按用户指令中止于「${ch.title}」` });
+            break;
+          }
+          nextFailed.push(ch.id);
+          st.completedCount++;
+          st.logs.push({ type: 'error', text: `✕ ${ch.title} 失败：${err?.message || '请求异常'}` });
+        }
+
+        renderIngestProgressUI();
+        renderIngestPoolList();
+      }
+    }
+
+    st.failedChapterIds = nextFailed;
+
+    // 拆完所有目标章节且未暂停/中止时，执行全书总纲归纳与原著文风标本提炼
+    if (!st.paused && !st.cancelRequested) {
+      if (opts.autoSynopsis && book.chapters.some((c) => c.summary?.trim() || c.outline?.trim() || getChapterWordsFast(c) >= 60)) {
+        st.currentChapterTitle = '正在归纳全书宏观总纲...';
+        setGeneratingUI(true, '正在自动归纳全书宏观总纲...');
+        renderIngestProgressUI();
+        try {
+          const syn = await callTavernLLM(buildSynopsisAndArcPlanRequest(book, { mode: 'synopsis' }), 'planner');
+          if (syn?.trim()) {
+            book.globalSynopsis = syn.trim();
+            await dbSaveBook(book);
+            st.logs.push({ type: 'ok', text: `✓ 全书总纲已自动归纳（${countWords(syn)} 字）` });
+          }
+        } catch (err) {
+          st.logs.push({ type: 'error', text: `✕ 自动归纳总纲失败：${err?.message || '异常'}` });
+        }
+      }
+
+      if (opts.autoVoice) {
+        const sampleCh = [...book.chapters].sort((a, b) => getChapterWordsFast(b) - getChapterWordsFast(a))[0];
+        const sampleText = String(sampleCh?.content || '').trim().slice(0, 3800);
+        if (countWords(sampleText) >= 120) {
+          st.currentChapterTitle = '正在提炼原著文风与原句标本...';
+          setGeneratingUI(true, '正在提炼原著文风与原句标本...');
+          renderIngestProgressUI();
+          try {
+            const voiceRaw = await callTavernLLM(buildVoiceExtractionRequest(sampleText, book.bookTitle), 'voice');
+            const vRes = parseVoiceExtractionResult(voiceRaw, sampleText);
+            book.voiceProfile = {
+              enabled: true,
+              summaryTag: vRes.summaryTag,
+              sourceSample: sampleText,
+              styleAnalysis: vRes.styleAnalysis,
+              representativeExcerpt: vRes.representativeExcerpt,
+              updatedAt: Date.now(),
+            };
+            syncBookUnifiedStyle(book, vRes.styleAnalysis);
+            await dbSaveBook(book);
+            st.logs.push({ type: 'ok', text: `✓ 原著文风标本已提炼${vRes.summaryTag ? `：「${vRes.summaryTag}」` : ''}` });
+          } catch (err) {
+            st.logs.push({ type: 'error', text: `✕ 提炼文风标本失败：${err?.message || '异常'}` });
+          }
+        }
+      }
+    }
+
+    if (st.paused) {
+      notify('info', `已安全暂停（已完成 ${successCount} 章，进度与世界书候选池已落盘）`);
+    } else if (st.cancelRequested) {
+      notify('info', `已中止拆书（已完成 ${successCount} 章的成果已自动保存）`);
+    } else {
+      notify(
+        nextFailed.length ? 'warning' : 'success',
+        `拆书完成：成功 ${successCount} 章${skippedCount ? ` · 跳过 ${skippedCount} 章` : ''}${nextFailed.length ? ` · 失败 ${nextFailed.length} 章` : ''} · 聚合世界书 ${(book.ingestPool || []).length} 条`
+      );
+    }
+  } finally {
+    st.running = false;
+    setGeneratingUI(false, '');
+    await renderStudioAll();
+    renderIngestProgressUI();
+    renderIngestPoolList();
+  }
+}
+
+async function handlePolishIngestPool() {
+  const book = getCurrentBook();
+  if (runtimeState.isGenerating || runtimeState.ingest.running) return;
+  if (!book.ingestPool?.length) return notify('warning', '世界书候选池为空');
+
+  setGeneratingUI(true, `正在 AI 精炼与去重合并 ${book.ingestPool.length} 条全书世界书...`);
+  try {
+    const req = buildWorldInfoPolishRequest(book, book.ingestPool);
+    const raw = await callTavernLLM(req, 'worldinfo');
+    const beforeLen = book.ingestPool.length;
+    book.ingestPool = parseWorldInfoPolishResult(raw, book.ingestPool, uid);
+    await dbSaveBook(book);
+    renderIngestPoolList();
+    renderIngestProgressUI();
+    notify('success', `AI 精炼合并完成：${beforeLen} 条 → ${book.ingestPool.length} 条高质量词条`);
+  } catch (err) {
+    notify('error', `精炼世界书失败：${err.message}`);
+  } finally {
+    setGeneratingUI(false, '');
+    renderIngestPoolList();
+  }
+}
+
+async function handleSyncIngestPoolToWorldInfo() {
+  const book = getCurrentBook();
+  const selected = (book.ingestPool || []).filter((e) => e.checked && e.name?.trim() && e.content?.trim());
+  if (!selected.length) return notify('warning', '请至少勾选一条聚合世界书设定');
+
+  let targetBookName = document.getElementById('ns-ing-wi-book-select')?.value?.trim() || book.linkedWorldBook || '';
+  if (!targetBookName) {
+    targetBookName = `${book.bookTitle || '小说'}世界书`.replace(/[\\/:*?"<>|]/g, '_');
+    await saveWorldBookData(targetBookName, { entries: {} });
+    book.linkedWorldBook = targetBookName;
+  }
+
+  setGeneratingUI(true, `正在批量写入 ${selected.length} 条至世界书「${targetBookName}」...`);
+  try {
+    let wiData = (await loadWorldBookData(targetBookName)) || { entries: {} };
+    if (!wiData.entries || typeof wiData.entries !== 'object') wiData.entries = {};
+    const existingList = Object.values(wiData.entries);
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    const touchedComments = new Set();
+
+    for (const item of selected) {
+      const cleanName = item.name.trim();
+      const keys = [...new Set([cleanName, ...(item.keys || [])].map((k) => String(k || '').trim()).filter(Boolean))];
+      const formattedComment = `[${item.category}] ${cleanName}`;
+      touchedComments.add(formattedComment);
+
+      const matched = findMatchingExistingWIEntry(existingList, cleanName, keys);
+      if (matched) {
+        matched.key = [
+          ...new Set(
+            [].concat(matched.key || []).flatMap((k) => String(k).split(',')).map((k) => k.trim()).concat(keys).filter(Boolean)
+          ),
+        ];
+        if (!matched.comment) matched.comment = formattedComment;
+        if (item.constant) matched.constant = true;
+        const oldText = String(matched.content || '').trim();
+        const nextText = item.content.trim();
+        if (!oldText.includes(nextText)) {
+          matched.content = oldText ? `${oldText}\n${nextText}` : nextText;
+        }
+        updatedCount++;
+      } else {
+        const entry = createStandardWIEntry(targetBookName, wiData);
+        entry.comment = formattedComment;
+        entry.key = keys;
+        entry.content = item.content.trim();
+        entry.constant = Boolean(item.constant);
+        entry.disable = false;
+        existingList.push(entry);
+        createdCount++;
+      }
+    }
+
+    await saveWorldBookData(targetBookName, wiData);
+    book.linkedWorldBook = targetBookName;
+
+    const syncedForGlossary = Object.values(wiData.entries).filter((e) => e && touchedComments.has(String(e.comment || '').trim()));
+    const { addedCount: glossaryAdded } = seedGlossaryFromWorldInfoEntries(book, syncedForGlossary, uid);
+
+    // 写入成功的条目从候选池清除，避免重复写入
+    const selectedIdSet = new Set(selected.map((s) => s.id));
+    book.ingestPool = (book.ingestPool || []).filter((e) => !selectedIdSet.has(e.id));
+    await dbSaveBook(book);
+
+    await refreshIngestWorldBookSelect();
+    await refreshWITargetBookSelector();
+    renderIngestPoolList();
+    renderIngestProgressUI();
+    updateTopNavStatusIndicators(book);
+
+    notify(
+      'success',
+      `已批量写入世界书「${targetBookName}」：新增 ${createdCount} / 更新 ${updatedCount}${glossaryAdded > 0 ? `（联动登记 ${glossaryAdded} 条标准词表）` : ''}`
+    );
+  } catch (err) {
+    notify('error', `批量写入世界书失败：${err.message}`);
+  } finally {
+    setGeneratingUI(false, '');
+    renderIngestPoolList();
+  }
+}
+
+/* ---------------- 0.5 大纲规划与任意章节魔改分叉 (What-If) ---------------- */
+
+function switchPlannerSubView(mode = 'outline') {
+  const m = mode === 'fork' ? 'fork' : 'outline';
+  document.getElementById('ns-plan-seg-outline')?.classList.toggle('ns-active', m === 'outline');
+  document.getElementById('ns-plan-seg-fork')?.classList.toggle('ns-active', m === 'fork');
+  document.getElementById('ns-plan-outline-view')?.classList.toggle('ns-hidden', m !== 'outline');
+  document.getElementById('ns-plan-fork-view')?.classList.toggle('ns-hidden', m !== 'fork');
+}
+
+function syncDefaultForkTitle() {
+  const book = getCurrentBook();
+  const sel = document.getElementById('ns-fork-chapter-select');
+  const titleInp = document.getElementById('ns-fork-title-input');
+  if (!sel || !titleInp) return;
+  const idx = book.chapters.findIndex((c) => c.id === sel.value);
+  const chNo = idx >= 0 ? idx + 1 : 1;
+  titleInp.value = `${book.bookTitle || '原著'} · 魔改线(第${chNo}章)`;
+}
+
+function renderPlannedChaptersPreview() {
+  const wrap = document.getElementById('ns-plan-preview-wrap');
+  const listEl = document.getElementById('ns-plan-preview-list');
+  const plans = runtimeState.plannedChapters || [];
+  if (!wrap || !listEl) return;
+  wrap.classList.toggle('ns-hidden', plans.length === 0);
+  if (!plans.length) return;
+
+  listEl.innerHTML = plans
+    .map(
+      (p, idx) => `
+      <div class="ns-card">
+        <div class="ns-row-between" style="gap:6px;">
+          <input class="ns-input ns-plan-draft-title" type="text" data-didx="${idx}" value="${escapeHtml(p.title)}" style="font-weight:600;" />
+          <button class="ns-icon-btn ns-plan-draft-del" type="button" data-didx="${idx}">${iconSvg('close', true)}</button>
+        </div>
+        <textarea class="ns-textarea ns-plan-draft-outline" rows="2" data-didx="${idx}">${escapeHtml(p.outline)}</textarea>
+      </div>
+    `
+    )
+    .join('');
+
+  listEl.querySelectorAll('.ns-plan-draft-title').forEach((el) =>
+    el.addEventListener('input', () => {
+      runtimeState.plannedChapters[Number(el.dataset.didx)].title = el.value;
+    })
+  );
+  listEl.querySelectorAll('.ns-plan-draft-outline').forEach((el) =>
+    el.addEventListener('input', () => {
+      runtimeState.plannedChapters[Number(el.dataset.didx)].outline = el.value;
+    })
+  );
+  listEl.querySelectorAll('.ns-plan-draft-del').forEach((el) =>
+    el.addEventListener('click', () => {
+      runtimeState.plannedChapters.splice(Number(el.dataset.didx), 1);
+      renderPlannedChaptersPreview();
+    })
+  );
+}
+
+export function renderPlannerDrawer() {
+  const book = getCurrentBook();
+  const activeCh = getActiveChapter(book);
+
+  const synEl = document.getElementById('ns-plan-synopsis-input');
+  if (synEl) synEl.value = book.globalSynopsis || '';
+
+  const tlTitle = document.getElementById('ns-plan-timeline-title');
+  if (tlTitle) tlTitle.textContent = `全书章节细纲时间轴（共 ${book.chapters.length} 章）`;
+
+  const tlEl = document.getElementById('ns-plan-timeline-list');
+  if (tlEl) {
+    tlEl.innerHTML = book.chapters
+      .map(
+        (ch, idx) => `
+        <div class="ns-card ${ch.id === activeCh.id ? 'ns-card-highlight' : ''}">
+          <div class="ns-row-between" style="gap:6px; flex-wrap:wrap;">
+            <strong style="font-size:12.5px;">#${idx + 1} ${escapeHtml(ch.title)} <span style="font-weight:400; color:var(--ns-text-muted);">(${getChapterWordsFast(ch).toLocaleString('zh-CN')}字)</span></strong>
+            <div style="display:flex; gap:8px;">
+              <button class="ns-text-link ns-tl-jump-btn" type="button" data-chid="${escapeHtml(ch.id)}">跳转写作</button>
+              <button class="ns-text-link ns-tl-fork-btn" type="button" data-chid="${escapeHtml(ch.id)}" style="color:var(--ns-gold);">从此章魔改分叉</button>
+            </div>
+          </div>
+          <textarea class="ns-textarea ns-tl-outline-inp" rows="2" data-chid="${escapeHtml(ch.id)}" placeholder="暂无本章细纲（可通过「全书拆书」自动提取或手动编辑）...">${escapeHtml(ch.outline || '')}</textarea>
+          ${ch.summary?.trim() ? `<div style="font-size:11.5px; color:var(--ns-text-muted); line-height:1.5;"><b>摘要：</b>${escapeHtml(ch.summary)}</div>` : ''}
+        </div>
+      `
+      )
+      .join('');
+
+    tlEl.querySelectorAll('.ns-tl-outline-inp').forEach((ta) =>
+      ta.addEventListener('input', () => {
+        const ch = book.chapters.find((c) => c.id === ta.dataset.chid);
+        if (ch) {
+          ch.outline = ta.value;
+          saveCurrentBookDebounced();
+          if (ch.id === activeCh.id) {
+            const mainOut = document.getElementById('ns-chapter-outline');
+            if (mainOut) mainOut.value = ta.value;
+          }
+        }
+      })
+    );
+    tlEl.querySelectorAll('.ns-tl-jump-btn').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        switchActiveChapter(btn.dataset.chid);
+        closeStudioDrawer();
+      })
+    );
+    tlEl.querySelectorAll('.ns-tl-fork-btn').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        switchPlannerSubView('fork');
+        const sel = document.getElementById('ns-fork-chapter-select');
+        if (sel) {
+          sel.value = btn.dataset.chid;
+          syncDefaultForkTitle();
+        }
+      })
+    );
+  }
+
+  const forkSel = document.getElementById('ns-fork-chapter-select');
+  if (forkSel) {
+    forkSel.innerHTML = book.chapters
+      .map((ch, idx) => `<option value="${escapeHtml(ch.id)}" ${ch.id === activeCh.id ? 'selected' : ''}>第 ${idx + 1} 章 · ${escapeHtml(ch.title)}</option>`)
+      .join('');
+    syncDefaultForkTitle();
+  }
+
+  renderPlannedChaptersPreview();
+}
+
+async function handleGenerateBookSynopsis() {
+  if (runtimeState.isGenerating) return;
+  const book = getCurrentBook();
+  setGeneratingUI(true, '正在归纳全书宏观总纲...');
+  try {
+    const out = await callTavernLLM(buildSynopsisAndArcPlanRequest(book, { mode: 'synopsis' }), 'planner');
+    if (out?.trim()) {
+      book.globalSynopsis = out.trim();
+      saveCurrentBookDebounced();
+      const synEl = document.getElementById('ns-plan-synopsis-input');
+      if (synEl) synEl.value = book.globalSynopsis;
+      const sideSyn = document.getElementById('ns-global-synopsis');
+      if (sideSyn) sideSyn.value = book.globalSynopsis;
+      notify('success', `已归纳全书总纲（${countWords(out)} 字）`);
+    }
+  } catch (err) {
+    notify('error', `归纳总纲失败：${err.message}`);
+  } finally {
+    setGeneratingUI(false, '');
+  }
+}
+
+async function handleArchiveAllVolumes() {
+  if (runtimeState.isGenerating) return;
+  const book = getCurrentBook();
+  const targets = book.volumes.filter((v) => !v.volumeSummary?.trim() && book.chapters.some((c) => c.volumeId === v.id && (c.summary?.trim() || getChapterWordsFast(c) >= 50)));
+  if (!targets.length) return notify('info', '所有包含内容的分卷均已有宏观归档');
+  setGeneratingUI(true, `正在补全 ${targets.length} 个分卷的宏观归档...`);
+  let ok = 0;
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      setGeneratingUI(true, `正在合成分卷归档 (${i + 1}/${targets.length})：${targets[i].title}...`);
+      const out = await callTavernLLM(buildVolumeSummaryRequest(book, targets[i]), 'volume_summary');
+      if (out?.trim()) {
+        targets[i].volumeSummary = out.trim();
+        targets[i].archivedInPrompt = true;
+        ok++;
+      }
+    }
+    await dbSaveBook(book);
+    notify('success', `已完成 ${ok} 个分卷的宏观归档`);
+  } catch (err) {
+    notify('error', `分卷归档失败：${err.message}`);
+  } finally {
+    setGeneratingUI(false, '');
+  }
+}
+
+async function handleGenerateNextArcPlan(overrideDirection = null, overrideCount = null) {
+  if (runtimeState.isGenerating) return;
+  const book = getCurrentBook();
+  const count = Number(overrideCount ?? document.getElementById('ns-plan-count-select')?.value ?? 5) || 5;
+  const direction = String(overrideDirection ?? document.getElementById('ns-plan-direction-input')?.value ?? '').trim();
+  const route = describeTaskRoute(getSTContext(), getSettings(), 'planner');
+  setGeneratingUI(true, `[${route.badgeText}] 正在规划接下来 ${count} 章大纲...`);
+  try {
+    const req = buildSynopsisAndArcPlanRequest(book, { mode: 'next_chapters', chapterCount: count, userDirection: direction });
+    const raw = await callTavernLLM(req, 'planner');
+    runtimeState.plannedChapters = parseArcPlanResult(raw);
+    renderPlannedChaptersPreview();
+    notify('success', `已生成 ${runtimeState.plannedChapters.length} 章后续大纲，审阅后可一键批量建章`);
+  } catch (err) {
+    notify('error', `规划后续大纲失败：${err.message}`);
+  } finally {
+    setGeneratingUI(false, '');
+  }
+}
+
+async function handleApplyPlannedChapters() {
+  const plans = (runtimeState.plannedChapters || []).filter((p) => p.title?.trim());
+  if (!plans.length) return;
+  const book = getCurrentBook();
+  const lastVolId = book.volumes[book.volumes.length - 1]?.id || book.volumes[0].id;
+  const added = plans.map((p, idx) =>
+    createEmptyChapter(book.chapters.length + idx + 1, { title: p.title.trim(), outline: p.outline.trim() }, lastVolId)
+  );
+  book.chapters.push(...added);
+  reorderBookChaptersByVolumes(book);
+  recomputeBookWordCache(book);
+  runtimeState.plannedChapters = [];
+  runtimeState.activeChapterId = added[0].id;
+  book.activeChapterId = added[0].id;
+  await dbSaveBook(book);
+  await renderStudioAll();
+  closeStudioDrawer();
+  notify('success', `已批量新建 ${added.length} 章并跳转至「${added[0].title}」`);
+}
+
+async function handleCreateWhatIfFork(alsoPlanNext = false) {
+  const sourceBook = getCurrentBook();
+  const chapterId = document.getElementById('ns-fork-chapter-select')?.value || getActiveChapter(sourceBook).id;
+  const newTitle = (document.getElementById('ns-fork-title-input')?.value || '').trim();
+  const premise = (document.getElementById('ns-fork-premise-input')?.value || '').trim();
+  const keepProse = Boolean(document.getElementById('ns-fork-keep-prose-cb')?.checked);
+
+  if (!premise) {
+    return notify('warning', '请填写魔改分叉的核心设定（例如：要改变什么剧情转折或结局）');
+  }
+
+  try {
+    const forkedRaw = createWhatIfForkBook(
+      sourceBook,
+      chapterId,
+      { newTitle, divergencePremise: premise, keepForkChapterContent: keepProse },
+      uid
+    );
+    const forkedBook = normalizeBookStructure(forkedRaw);
+    await dbSaveBook(forkedBook);
+    await dbCreateSnapshot(forkedBook, `从《${sourceBook.bookTitle}》魔改分叉初始快照`, getSettings().maxSnapshotsPerBook);
+    await switchBookFromShelf(forkedBook.bookId);
+
+    const premInp = document.getElementById('ns-fork-premise-input');
+    if (premInp) premInp.value = '';
+
+    if (alsoPlanNext) {
+      switchPlannerSubView('outline');
+      renderPlannerDrawer();
+      const dirInp = document.getElementById('ns-plan-direction-input');
+      if (dirInp) dirInp.value = premise;
+      notify('success', `已创建魔改分叉新书《${forkedBook.bookTitle}》，正在规划后续 5 章...`);
+      await handleGenerateNextArcPlan(premise, 5);
+    } else {
+      closeStudioDrawer();
+      notify('success', `已创建独立魔改分叉新书《${forkedBook.bookTitle}》（原书完好无损）`);
+    }
+  } catch (err) {
+    notify('error', `创建分叉失败：${err.message}`);
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 
 export function bindDrawerModalEvents() {
@@ -2000,6 +3013,87 @@ export function bindDrawerModalEvents() {
   document.querySelectorAll('[data-open-drawer]').forEach((btn) =>
     btn.addEventListener('click', () => openStudioDrawer(btn.dataset.openDrawer))
   );
+
+  // 全书拆书向导事件
+  document.getElementById('ns-ing-scope-select')?.addEventListener('change', (e) => {
+    document.getElementById('ns-ing-custom-range-wrap')?.classList.toggle('ns-hidden', e.target.value !== 'custom');
+  });
+  document.getElementById('ns-ing-wi-book-select')?.addEventListener('change', (e) => {
+    const book = getCurrentBook();
+    book.linkedWorldBook = e.target.value;
+    saveCurrentBookDebounced();
+    updateTopNavStatusIndicators(book);
+  });
+  document.getElementById('ns-ing-create-book-btn')?.addEventListener('click', async () => {
+    const book = getCurrentBook();
+    const suggested = `${book.bookTitle || '小说'}世界书`.replace(/[\\/:*?"<>|]/g, '_');
+    const name = globalThis.prompt('输入要新建并绑定的世界书名称：', suggested);
+    if (!name?.trim()) return;
+    const safeName = name.trim().replace(/[\\/:*?"<>|]/g, '_');
+    try {
+      await saveWorldBookData(safeName, { entries: {} });
+      book.linkedWorldBook = safeName;
+      saveCurrentBookDebounced();
+      await refreshIngestWorldBookSelect();
+      await refreshWITargetBookSelector();
+      notify('success', `已创建并绑定世界书「${safeName}」`);
+    } catch (err) {
+      notify('error', `创建世界书失败：${err.message}`);
+    }
+  });
+  document.getElementById('ns-ing-start-btn')?.addEventListener('click', () => runBookIngestionLoop(false));
+  document.getElementById('ns-ing-retry-failed-btn')?.addEventListener('click', () => runBookIngestionLoop(true));
+  document.getElementById('ns-ing-pause-btn')?.addEventListener('click', () => {
+    runtimeState.ingest.paused = true;
+    renderIngestProgressUI();
+  });
+  document.getElementById('ns-ing-stop-btn')?.addEventListener('click', () => {
+    runtimeState.ingest.cancelRequested = true;
+    abortActiveRoutedRequest();
+    renderIngestProgressUI();
+  });
+  document.getElementById('ns-ing-polish-wi-btn')?.addEventListener('click', handlePolishIngestPool);
+  document.getElementById('ns-ing-pool-select-all-btn')?.addEventListener('click', () => {
+    const book = getCurrentBook();
+    (book.ingestPool || []).forEach((e) => (e.checked = true));
+    saveCurrentBookDebounced();
+    renderIngestPoolList();
+  });
+  document.getElementById('ns-ing-pool-clear-btn')?.addEventListener('click', () => {
+    const book = getCurrentBook();
+    if (!book.ingestPool?.length || !globalThis.confirm('确定清空当前聚合世界书候选池吗？（不影响已写入酒馆世界书的条目）')) return;
+    book.ingestPool = [];
+    saveCurrentBookDebounced();
+    renderIngestPoolList();
+    renderIngestProgressUI();
+  });
+  document.getElementById('ns-ing-sync-wi-btn')?.addEventListener('click', handleSyncIngestPoolToWorldInfo);
+
+  // 大纲规划与魔改分叉事件
+  document.getElementById('ns-plan-seg-outline')?.addEventListener('click', () => {
+    switchPlannerSubView('outline');
+    renderPlannerDrawer();
+  });
+  document.getElementById('ns-plan-seg-fork')?.addEventListener('click', () => {
+    switchPlannerSubView('fork');
+    renderPlannerDrawer();
+  });
+  document.getElementById('ns-plan-synopsis-input')?.addEventListener('input', (e) => {
+    getCurrentBook().globalSynopsis = e.target.value;
+    const sideSyn = document.getElementById('ns-global-synopsis');
+    if (sideSyn) sideSyn.value = e.target.value;
+    saveCurrentBookDebounced();
+  });
+  document.getElementById('ns-plan-gen-synopsis-btn')?.addEventListener('click', handleGenerateBookSynopsis);
+  document.getElementById('ns-plan-archive-vols-btn')?.addEventListener('click', handleArchiveAllVolumes);
+  document.getElementById('ns-plan-gen-next-btn')?.addEventListener('click', () => handleGenerateNextArcPlan());
+  document.getElementById('ns-plan-apply-next-btn')?.addEventListener('click', handleApplyPlannedChapters);
+  document.getElementById('ns-fork-chapter-select')?.addEventListener('change', syncDefaultForkTitle);
+  document.getElementById('ns-fork-create-btn')?.addEventListener('click', () => handleCreateWhatIfFork(false));
+  document.getElementById('ns-fork-create-plan-btn')?.addEventListener('click', () => handleCreateWhatIfFork(true));
+
+  // 世界书抽屉一键跳转全书拆书
+  document.getElementById('ns-wi-open-ingest-btn')?.addEventListener('click', () => openStudioDrawer('ingest'));
 
   // 书架与导入导出
   document.getElementById('ns-shelf-seg-books')?.addEventListener('click', async () => {

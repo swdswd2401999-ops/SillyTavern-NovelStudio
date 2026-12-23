@@ -110,6 +110,14 @@ function cloneBookForStorage(book) {
       : [],
     plotThreads: Array.isArray(book.plotThreads) ? book.plotThreads.map((t) => ({ ...t })) : [],
     characterCards: Array.isArray(book.characterCards) ? book.characterCards.map((c) => ({ ...c })) : [],
+    ingestPool: Array.isArray(book.ingestPool)
+      ? book.ingestPool.map((w) => ({
+          ...w,
+          keys: Array.isArray(w.keys) ? [...w.keys] : [],
+          sourceChapters: Array.isArray(w.sourceChapters) ? [...w.sourceChapters] : [],
+        }))
+      : [],
+    forkOrigin: book.forkOrigin ? { ...book.forkOrigin } : null,
     volumes: Array.isArray(book.volumes) ? book.volumes.map((v) => ({ ...v })) : [],
     chapters: Array.isArray(book.chapters)
       ? book.chapters.map((ch) => {
@@ -288,6 +296,7 @@ export function summarizeBookMeta(book) {
       activeThreadCount: book.activeThreadCount || 0,
       glossaryCount: book.glossaryCount || 0,
       hasVoiceAnchor: Boolean(book.hasVoiceAnchor),
+      forkOriginLabel: String(book.forkOriginLabel || ''),
       totalWords: book.totalWords || 0,
       updatedAt: book.updatedAt || Date.now(),
     };
@@ -309,6 +318,9 @@ export function summarizeBookMeta(book) {
     (sum, c) => sum + (typeof c._cachedWords === 'number' ? c._cachedWords : countPlainWords(c.content)),
     0
   );
+  const forkOriginLabel = book?.forkOrigin?.sourceBookTitle
+    ? `分叉自《${book.forkOrigin.sourceBookTitle}》第${book.forkOrigin.forkChapterIndex || 1}章`
+    : '';
   return {
     bookId: book.bookId,
     bookTitle: book.bookTitle || '未命名小说',
@@ -318,6 +330,7 @@ export function summarizeBookMeta(book) {
     activeThreadCount,
     glossaryCount,
     hasVoiceAnchor,
+    forkOriginLabel,
     totalWords,
     updatedAt: book.updatedAt || Date.now(),
   };

@@ -267,11 +267,18 @@ export async function callTavernLLM(
 
 /* ---------------- 续写与改写请求构建（单轨文风 + 单遍世界书） ---------------- */
 
-export async function buildContinuationRequest(book, chapter, targetWords, maxContextChars) {
+export async function buildContinuationRequest(book, chapter, targetWords, maxContextChars, options = {}) {
   const ctx = getSTContext();
   const settings = getSettings();
   const chIndex = book.chapters.findIndex((c) => c.id === chapter.id);
   const currentVol = getChapterVolume(book, chapter);
+  const directorCtx = options?.directorContext || runtimeState.sceneDirector || { selectedCharacterIds: [], toneTags: [] };
+  const selectedIds = new Set(Array.isArray(directorCtx.selectedCharacterIds) ? directorCtx.selectedCharacterIds : []);
+  const selectedCastCards = (book.characterCards || []).filter((c) => selectedIds.has(c.id));
+  const selectedCastNames = selectedCastCards.map((c) => c.name).filter(Boolean);
+  const selectedToneTags = Array.isArray(directorCtx.toneTags)
+    ? directorCtx.toneTags.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
 
   let remainingBudget = maxContextChars;
   const recentSegments = [];
@@ -317,6 +324,8 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   const scanSeed = [
     book.globalSynopsis,
+    book.forkOrigin?.divergencePremise || '',
+    selectedCastNames.join(' '),
     combinedMemoryBlock.slice(-1800),
     threadsPromptBlock,
     currentVol?.title,
@@ -335,10 +344,15 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   const systemPrompt = [baseSys, systemVoiceBlock].filter(Boolean).join('\n').trim();
 
+  const forkBlock = book.forkOrigin?.divergencePremise?.trim()
+    ? `<storyline_divergence>\n本作品为从原著《${book.forkOrigin.sourceBookTitle || '原书'}》第${book.forkOrigin.forkChapterIndex || 1}章开始的魔改分叉世界线，必须严格遵循以下分叉设定推进，切勿退回原著原有剧情：\n${book.forkOrigin.divergencePremise.trim()}\n</storyline_divergence>`
+    : '';
+
   const bookInfoBlock = [
     `<book_info>\n书名：《${book.bookTitle || '未命名小说'}》 · 当前所属分卷：${currentVol?.title || '正文卷'}`,
     book.globalSynopsis?.trim() ? `全书总纲与核心设定：\n${book.globalSynopsis.trim()}` : '',
     `</book_info>`,
+    forkBlock,
   ]
     .filter(Boolean)
     .join('\n');
@@ -373,7 +387,12 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const activeBeats = Array.isArray(chapter.beats) ? chapter.beats.filter((b) => !b.done) : [];
   const wordRule = targetWords > 0 ? `约 ${targetWords} 字` : '';
 
-  // v3.0：当用户酒馆预设接管时，指令层保持极简、零说教，完全把文笔与叙事主导权交给用户的酒馆预设
+  const castDirectiveLine = selectedCastNames.length
+    ? `本段重点出场角色：${selectedCastNames.join('、')}（请自然调度其言行并紧扣各自当前状态）`
+    : '';
+  const toneDirectiveLine = selectedToneTags.length ? `本段场景基调与节奏：${selectedToneTags.join(' / ')}` : '';
+
+  // v3.0 / v4.0：当用户酒馆预设接管时，指令层保持极简、零说教，完全把文笔与叙事主导权交给用户的酒馆预设
   let currentPlanAndTaskBlock = '';
   if (presetTakingOver) {
     const dirLines = [`当前章节：${chapter.title}`];
@@ -383,6 +402,8 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     } else if (activeBeats.length > 0) {
       dirLines.push(`接下来要写的情节节拍：${activeBeats[0].text}`);
     }
+    if (castDirectiveLine) dirLines.push(castDirectiveLine);
+    if (toneDirectiveLine) dirLines.push(toneDirectiveLine);
     dirLines.push(
       useAssistantStory
         ? `请直接紧接上文末尾继续写小说正文${wordRule ? `（${wordRule}）` : ''}，不要重复前文最后一句。`
@@ -394,6 +415,8 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     if (chapter.outline?.trim()) planParts.push(`本章整体细纲：\n${chapter.outline.trim()}`);
     if (chapter.nextBeat?.trim()) planParts.push(`本段具体剧情走向指令：\n${chapter.nextBeat.trim()}`);
     else if (activeBeats.length > 0) planParts.push(`当前推进节拍：\n${activeBeats[0].text}`);
+    if (castDirectiveLine) planParts.push(castDirectiveLine);
+    if (toneDirectiveLine) planParts.push(toneDirectiveLine);
     planParts.push(`</current_chapter_plan>`);
     const taskBlock = `<writing_task>\n请紧接前文自然推进续写小说正文${wordRule ? `（目标篇幅${wordRule}）` : ''}。不要重复前文最后一句，直接输出正文。\n</writing_task>`;
     currentPlanAndTaskBlock = `${planParts.join('\n')}\n\n${taskBlock}`;

@@ -13,9 +13,9 @@ function listRootJsFiles() {
     .sort();
 }
 
-test('所有 11 个原生 ES 模块无循环依赖且可正常加载', async () => {
+test('所有 12 个原生 ES 模块无循环依赖且可正常加载', async () => {
   const files = listRootJsFiles();
-  assert.ok(files.length >= 11);
+  assert.ok(files.length >= 12);
 
   // 1. 检测静态 import 依赖图无环（DAG）
   const graph = new Map();

@@ -30,7 +30,23 @@ export const SVG_PATHS = Object.freeze({
   insert: '<line x1="12" y1="4" x2="12" y2="20"/><polyline points="8 8 12 4 16 8"/><polyline points="8 16 12 20 16 16"/>',
   refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/>',
+  gitBranch: '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  map: '<polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
 });
+
+export const SCENE_TONE_PRESETS = Object.freeze([
+  '张力对峙',
+  '细腻心理',
+  '爽快打斗',
+  '情感拉扯',
+  '悬疑铺垫',
+  '轻松日常',
+  '慢镜特写',
+  '快节奏推进',
+]);
 
 export function iconSvg(name, small = false) {
   const body = SVG_PATHS[name] || '';

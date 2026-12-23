@@ -1,0 +1,289 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildChapterIngestRequest,
+  parseChapterIngestResult,
+  mergeWorldInfoIntoPool,
+  applyChapterIngestResult,
+  buildWorldInfoPolishRequest,
+  parseWorldInfoPolishResult,
+  buildSynopsisAndArcPlanRequest,
+  parseArcPlanResult,
+  createWhatIfForkBook,
+} from '../book-pipeline.js';
+
+import { createDefaultBook, createEmptyChapter, createEmptyVolume, normalizeBookStructure } from '../state.js';
+import { buildContinuationRequest } from '../prompt-builder.js';
+
+function makeFixtureBook() {
+  const book = createDefaultBook('剑来同人测试卷', '剑来世界书');
+  const v1 = book.volumes[0];
+  const v2 = createEmptyVolume(2, { title: '第2卷 远游' });
+  book.volumes.push(v2);
+
+  const ch1 = createEmptyChapter(
+    1,
+    {
+      title: '第1章 泥瓶巷雨夜',
+      content: '泥瓶巷的石板路被秋雨冲得发亮。陈平安蹲在廊檐下修补草鞋，齐静春撑着油纸伞停在巷口，递给他一方刻着小镇山水的旧印章。',
+      summary: '雨夜中齐静春在泥瓶巷赠予陈平安山水旧印。',
+      outline: '泥瓶巷雨夜修草鞋 -> 齐静春到访赠印',
+    },
+    v1.id
+  );
+  const ch2 = createEmptyChapter(
+    2,
+    {
+      title: '第2章 廊桥风波',
+      content: '次日清晨，宁姚背着长剑走过廊桥，与陈平安在杏花巷口再次照面。蔡金简带着搬山猿在桥头截路，试图夺取旧印。',
+    },
+    v1.id
+  );
+  const ch3 = createEmptyChapter(
+    3,
+    {
+      title: '第3章 远行离乡',
+      content: '陈平安收拾行囊离开骊珠洞天，踏上前往大隋书院的护送之路。',
+    },
+    v2.id
+  );
+
+  book.chapters = [ch1, ch2, ch3];
+  book.activeChapterId = ch2.id;
+  book.globalSynopsis = '少年陈平安从骊珠洞天走出，历经人间风雨终成剑修。';
+  book.characterCards = [
+    { id: 'c1', name: '陈平安', role: '主角', state: '在泥瓶巷休整，怀揣旧印', relations: '敬重齐静春' },
+    { id: 'c2', name: '宁姚', role: '女主', state: '携剑客居小镇', relations: '对陈平安颇有好感' },
+  ];
+  return normalizeBookStructure(book);
+}
+
+let seq = 1;
+const fakeUid = (p) => `${p}_${seq++}`;
+
+test('单章合并拆书请求按勾选字段动态裁剪 Schema 并容错解析全部 5 类结果', () => {
+  const book = makeFixtureBook();
+  const ch2 = book.chapters[1];
+
+  const reqFull = buildChapterIngestRequest(book, ch2, {
+    extractSummary: true,
+    extractOutline: true,
+    extractCharacters: true,
+    extractThreads: true,
+    extractWorldInfo: true,
+  });
+  assert.match(reqFull.prompt, /"summary"/);
+  assert.match(reqFull.prompt, /"outline"/);
+  assert.match(reqFull.prompt, /"worldEntries"/);
+  assert.match(reqFull.prompt, /"characters"/);
+  assert.match(reqFull.prompt, /"threads"/);
+
+  // 只勾选摘要和世界书时，不要求输出无关字段，节省输出 Token
+  const reqSlim = buildChapterIngestRequest(book, ch2, {
+    extractSummary: true,
+    extractOutline: false,
+    extractCharacters: false,
+    extractThreads: false,
+    extractWorldInfo: true,
+  });
+  assert.match(reqSlim.prompt, /"summary"/);
+  assert.match(reqSlim.prompt, /"worldEntries"/);
+  assert.doesNotMatch(reqSlim.prompt, /"outline":/);
+
+  const rawJson = `\`\`\`json
+  {
+    "summary": "宁姚与陈平安在杏花巷重逢，蔡金简携搬山猿半路拦劫旧印。",
+    "outline": "1. 宁姚廊桥现身\\n2. 杏花巷口照面\\n3. 蔡金简与搬山猿截路夺印",
+    "characters": [
+      { "name": "陈平安", "role": "主角", "state": "廊桥遇袭，严阵以待", "relations": "与宁姚并肩对敌" },
+      { "name": "蔡金简", "role": "反派", "state": "携搬山猿现身桥头夺印", "relations": "与陈平安结怨" }
+    ],
+    "threads": [
+      { "action": "add", "title": "山水旧印真实来历", "note": "引来云霞山修士蔡金简强抢" }
+    ],
+    "worldEntries": [
+      { "category": "角色", "name": "宁姚", "keys": ["宁姚", "剑气长城少女"], "constant": false, "content": "来自剑气长城的年轻女剑仙，佩剑游历骊珠洞天。" },
+      { "category": "物品", "name": "山水旧印", "keys": ["山水旧印", "旧印"], "constant": false, "content": "齐静春所赠印章，蕴含小镇气运。" }
+    ]
+  }
+  \`\`\``;
+
+  const parsed = parseChapterIngestResult(rawJson);
+  assert.match(parsed.summary, /蔡金简/);
+  assert.match(parsed.outline, /廊桥/);
+  assert.equal(parsed.characters.length, 2);
+  assert.equal(parsed.threads.length, 1);
+  assert.equal(parsed.worldEntries.length, 2);
+});
+
+test('跨章世界书聚合器自动合并同名/重叠关键词条目，去重句子并保留出处章节', () => {
+  let pool = [];
+  pool = mergeWorldInfoIntoPool(
+    pool,
+    [
+      { category: '角色', name: '宁姚', keys: ['宁姚'], constant: false, content: '背负长剑的少女剑修，初到小镇。' },
+      { category: '地点', name: '泥瓶巷', keys: ['泥瓶巷'], constant: false, content: '骊珠洞天内的一条偏僻旧巷。' },
+    ],
+    '第1章 泥瓶巷雨夜',
+    fakeUid
+  );
+  assert.equal(pool.length, 2);
+
+  // 第 2 章再次提到宁姚（带分类前缀或别名关键词重叠）且包含重复句 + 新补充信息
+  pool = mergeWorldInfoIntoPool(
+    pool,
+    [
+      {
+        category: '角色',
+        name: '[角色] 宁姚',
+        keys: ['宁姚', '宁姑娘'],
+        constant: true,
+        content: '背负长剑的少女剑修，初到小镇。在廊桥出手震慑蔡金简与搬山猿。',
+      },
+      {
+        category: '物品',
+        name: '山水旧印',
+        keys: ['山水旧印', '旧印'],
+        constant: false,
+        content: '齐静春赠予陈平安的方印。',
+      },
+    ],
+    '第2章 廊桥风波',
+    fakeUid
+  );
+
+  // 宁姚应合并为 1 条，不是 2 条！总计 3 条
+  assert.equal(pool.length, 3);
+  const ning = pool.find((e) => e.name === '宁姚');
+  assert.ok(ning);
+  assert.equal(ning.constant, true);
+  assert.ok(ning.keys.includes('宁姑娘'));
+  assert.equal(ning.sourceChapters.length, 2);
+  // 重复句不应重复出现两次
+  assert.equal((ning.content.match(/背负长剑的少女剑修/g) || []).length, 1);
+  assert.match(ning.content, /震慑蔡金简/);
+});
+
+test('applyChapterIngestResult 写入摘要/细纲/人物/伏笔/聚合世界书，并尊重不覆盖已有内容选项', () => {
+  const book = makeFixtureBook();
+  const ch1 = book.chapters[0];
+  const ch2 = book.chapters[1];
+
+  const parsed = {
+    summary: '新摘要文本',
+    outline: '新细纲文本',
+    characters: [{ name: '陈平安', role: '主角', state: '桥头应战', relations: '结识宁姚' }],
+    threads: [{ action: 'add', title: '搬山猿背后主使', note: '受云霞山驱使' }],
+    worldEntries: [{ category: '地点', name: '杏花巷', keys: ['杏花巷'], constant: false, content: '小镇内一条小巷。' }],
+  };
+
+  // ch1 已有摘要和细纲，overwriteExisting=false 时不得覆盖
+  applyChapterIngestResult(book, ch1, parsed, {
+    extractSummary: true,
+    extractOutline: true,
+    extractCharacters: true,
+    extractThreads: true,
+    extractWorldInfo: true,
+    overwriteExisting: false,
+  }, fakeUid);
+  assert.match(ch1.summary, /齐静春/);
+  assert.match(ch1.outline, /修草鞋/);
+
+  // ch2 原本为空，应写入全部字段并聚合入 book.ingestPool
+  const stats = applyChapterIngestResult(book, ch2, parsed, {
+    extractSummary: true,
+    extractOutline: true,
+    extractCharacters: true,
+    extractThreads: true,
+    extractWorldInfo: true,
+    overwriteExisting: false,
+  }, fakeUid);
+
+  assert.equal(ch2.summary, '新摘要文本');
+  assert.equal(ch2.outline, '新细纲文本');
+  assert.equal(stats.summaryUpdated, true);
+  assert.equal(stats.outlineUpdated, true);
+  assert.equal(stats.worldAddedOrMerged, 1);
+  assert.ok(book.ingestPool.some((e) => e.name === '杏花巷'));
+  assert.equal(book.characterCards.find((c) => c.name === '陈平安').state, '桥头应战');
+});
+
+test('AI 世界书精炼合并与后续大纲规划解析稳定容错', () => {
+  const book = makeFixtureBook();
+  const rawPool = [
+    { id: 'w1', category: '角色', name: '宁姚', keys: ['宁姚'], constant: false, content: '碎片1。碎片2。', sourceChapters: ['第1章', '第2章'], checked: true },
+  ];
+  const polishReq = buildWorldInfoPolishRequest(book, rawPool);
+  assert.match(polishReq.prompt, /宁姚/);
+
+  const polished = parseWorldInfoPolishResult(
+    JSON.stringify([
+      { category: '角色', name: '宁姚', keys: ['宁姚', '女剑仙'], constant: false, content: '来自剑气长城的年轻女剑仙，性格直爽，与陈平安结缘于骊珠洞天。' },
+    ]),
+    rawPool,
+    fakeUid
+  );
+  assert.equal(polished.length, 1);
+  assert.ok(polished[0].keys.includes('女剑仙'));
+
+  const planReq = buildSynopsisAndArcPlanRequest(book, { mode: 'next_chapters', chapterCount: 3, userDirection: '去大隋书院路上遭遇刺杀' });
+  assert.match(planReq.prompt, /3/);
+  assert.match(planReq.prompt, /大隋书院/);
+
+  const planned = parseArcPlanResult(
+    JSON.stringify([
+      { title: '第4章 雨夜客栈', outline: '护送队伍投宿荒村客栈，夜半杀机初现。' },
+      { title: '第5章 暗箭难防', outline: '陈平安识破掌柜身份，与刺客展开近身死斗。' },
+      { title: '第6章 破晓启程', outline: '击退追兵后审出幕后黑手线索，继续南下。' },
+    ])
+  );
+  assert.equal(planned.length, 3);
+  assert.equal(planned[0].title, '第4章 雨夜客栈');
+});
+
+test('从任意章节魔改分叉（What-If）：完整保留 1~N 章，剪除后续原著章节并锁定魔改前提', async () => {
+  const source = makeFixtureBook();
+  const ch2 = source.chapters[1];
+
+  const forked = createWhatIfForkBook(
+    source,
+    ch2.id,
+    {
+      newTitle: '剑来·廊桥反杀线',
+      divergencePremise: '陈平安提前觉醒剑意，在廊桥当场反杀蔡金简，提前引来云霞山追杀。',
+      keepForkChapterContent: false,
+    },
+    fakeUid
+  );
+
+  // 原书必须毫发无损
+  assert.equal(source.chapters.length, 3);
+  assert.equal(source.volumes.length, 2);
+
+  // 分叉新书仅保留第 1~2 章，第 2 卷为空应自动清理，且书ID独立
+  assert.notEqual(forked.bookId, source.bookId);
+  assert.equal(forked.bookTitle, '剑来·廊桥反杀线');
+  assert.equal(forked.chapters.length, 2);
+  assert.equal(forked.volumes.length, 1);
+  assert.equal(forked.activeChapterId, forked.chapters[1].id);
+  // keepForkChapterContent=false 时清空分叉点章正文，但保留第1章正文与魔改细纲
+  assert.match(forked.chapters[0].content, /泥瓶巷/);
+  assert.equal(forked.chapters[1].content, '');
+  assert.match(forked.chapters[1].outline, /当场反杀蔡金简/);
+  assert.equal(forked.forkOrigin.sourceBookId, source.bookId);
+  assert.equal(forked.forkOrigin.forkChapterIndex, 2);
+
+  // 续写提示词必须携带魔改分叉前提 + 点选出场角色 + 场景基调标签
+  const req = await buildContinuationRequest(forked, forked.chapters[1], 1000, 6000, {
+    directorContext: {
+      selectedCharacterIds: ['c2'],
+      toneTags: ['张力对峙', '慢镜特写'],
+    },
+  });
+  assert.match(req.promptSegments.backgroundBlock, /storyline_divergence/);
+  assert.match(req.promptSegments.backgroundBlock, /当场反杀蔡金简/);
+  assert.match(req.promptSegments.taskBlock, /宁姚/);
+  assert.match(req.promptSegments.taskBlock, /张力对峙/);
+  assert.match(req.promptSegments.taskBlock, /慢镜特写/);
+});

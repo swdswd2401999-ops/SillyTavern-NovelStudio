@@ -20,6 +20,8 @@ export const TASK_META = Object.freeze({
   volume_summary: { label: '分卷宏观归档合成', channel: 'utility' },
   threads: { label: '线索与伏笔盘点', channel: 'utility' },
   worldinfo: { label: '世界书新设定提取', channel: 'utility' },
+  ingest: { label: '全书批量拆书提炼', channel: 'utility' },
+  planner: { label: '全书总纲与后续大纲规划', channel: 'utility' },
   voice: { label: '样章笔触标本提炼', channel: 'utility' },
   consistency: { label: '全书专名与称谓巡检', channel: 'utility' },
 });

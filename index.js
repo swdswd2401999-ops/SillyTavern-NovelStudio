@@ -9,6 +9,7 @@
 
 import {
   REWRITE_PRESETS,
+  SCENE_TONE_PRESETS,
   iconSvg,
   getSTContext,
   notify,
@@ -83,11 +84,11 @@ import {
   registerDrawerWorkspaceActions,
   buildDrawerModalElement,
   openStudioDrawer,
+  openForkDrawerForChapter,
   closeStudioDrawer,
   renderPresetBridgePane,
   renderRouterFields,
   refreshSettingsProfileDropdowns,
-  createNewBookFlow,
   bindDrawerModalEvents,
 } from './studio-modals.js';
 
@@ -199,6 +200,9 @@ function buildStudioDOM() {
       <div class="ns-topbar-left">
         <button id="ns-toggle-sidebar-btn" class="ns-icon-btn" type="button" title="展开/收起左侧目录">${iconSvg('sidebar')}</button>
         <select id="ns-quick-book-select" class="ns-book-select-bare" title="切换本地书架作品"></select>
+        <button id="ns-fork-origin-pill" class="ns-fork-badge ns-hidden" type="button" title="魔改分叉世界线（点击查看大纲与分叉前提）">
+          ${iconSvg('gitBranch', true)}<span>魔改线</span>
+        </button>
         <span id="ns-stats-badge" class="ns-telemetry-text">本章 0 字 · 全书 0 字</span>
         <div id="ns-status-banner" class="ns-status-banner ns-hidden">
           <span class="ns-dot ns-dot-pulse"></span>
@@ -210,10 +214,23 @@ function buildStudioDOM() {
       </div>
 
       <div class="ns-topbar-right">
+        <button id="ns-top-ingest-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="全书一键拆书：批量提取每章摘要、细纲、人物与全书世界书">
+          ${iconSvg('layers', true)}<span>全书拆书</span><span id="ns-ingest-pending-dot" class="ns-dot ns-dot-gold ns-hidden"></span>
+        </button>
+        <button id="ns-top-planner-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="全书大纲时间轴、AI 续写后续章节与任意章节魔改分叉">
+          ${iconSvg('map', true)}<span>大纲/魔改</span>
+        </button>
+        <button id="ns-top-shelf-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="书架、去重快照与本地导入导出">书架/导入</button>
+        <button id="ns-top-wi-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="提取设定并同步至酒馆世界书">世界书</button>
+        <button id="ns-top-cons-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="扫描全书错名并保护罩批量替换">改错名</button>
+
+        <span class="ns-divider-v"></span>
+
         <button id="ns-route-status-btn" class="ns-route-pill" type="button" title="点击配置酒馆预设、正则与模型路由">
           <span id="ns-router-dot" class="ns-dot"></span>
           <span id="ns-route-status-text">主连接 · 酒馆预设</span>
         </button>
+        <button id="ns-top-settings-btn" class="ns-icon-btn" type="button" title="预设、模型路由与笔触偏好设置">${iconSvg('sliders')}</button>
 
         <details id="ns-appearance-popover" class="ns-popover">
           <summary class="ns-icon-btn" title="切换稿纸主题与排版">${iconSvg('palette')}</summary>
@@ -234,13 +251,6 @@ function buildStudioDOM() {
             <label class="ns-slider-row"><span>版心 <b id="ns-app-width-val">740px</b></span><input id="ns-app-width-range" type="range" min="620" max="960" step="20" /></label>
           </div>
         </details>
-
-        <span class="ns-divider-v"></span>
-
-        <button id="ns-top-shelf-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="书架、去重快照与本地导入导出">书架/导入</button>
-        <button id="ns-top-wi-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="从当前章提取设定同步酒馆世界书">世界书</button>
-        <button id="ns-top-cons-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="扫描全书错名并保护罩批量替换">改错名</button>
-        <button id="ns-top-settings-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="酒馆预设、正则、模型路由与笔触偏好">设置</button>
 
         <span class="ns-divider-v"></span>
 
@@ -300,8 +310,9 @@ function buildStudioDOM() {
               <select id="ns-chapter-volume-select" class="ns-vol-pill-select" title="切换本章所属分卷"></select>
               <input id="ns-chapter-title-input" class="ns-chapter-title-clean" type="text" placeholder="输入章节标题..." />
             </div>
-            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
               <button id="ns-open-inline-insert-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="在正文当前光标处补写过渡或细节描写">${iconSvg('insert', true)}<span>光标插写</span></button>
+              <button id="ns-chapter-fork-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="从此章创建独立魔改分叉平行世界线">${iconSvg('gitBranch', true)}<span>魔改分叉</span></button>
               <button id="ns-full-rewrite-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="对整章正文执行改写润色">整章改写</button>
             </div>
           </div>
@@ -338,9 +349,7 @@ function buildStudioDOM() {
         </div>
 
         <section class="ns-editor-scroll">
-          <div class="ns-paper-column ns-paper-editor-wrap">
-            <textarea id="ns-editor-textarea" placeholder="在此落笔写作……&#10;&#10;· 拖选任意段落，选区旁即刻浮出「就地改写气泡」&#10;· 点击底部「灵感 · 3走向」打破卡文&#10;· 按 Ctrl+S 随时存入去重快照"></textarea>
-          </div>
+          <textarea id="ns-editor-textarea" placeholder="在此落笔写作……&#10;&#10;· 导入整本小说后可一键「全书拆书」提取每章摘要、细纲与全部世界书&#10;· 拖选任意段落，选区旁即刻浮出「就地改写气泡」&#10;· 点击底部「出场/基调」或「3走向」导演下一段剧情 · Ctrl+S 存快照"></textarea>
         </section>
 
         <!-- 划词就地悬浮改写气泡 -->
@@ -409,7 +418,22 @@ function buildStudioDOM() {
               <div id="ns-branches-grid" class="ns-branches-grid"></div>
             </div>
 
+            <div id="ns-scene-director-tray" class="ns-scene-director-tray ns-hidden">
+              <div class="ns-director-chip-row">
+                <span class="ns-director-chip-label">本段出场</span>
+                <div id="ns-director-cast-chips" class="ns-director-chips-wrap"></div>
+                <button id="ns-director-clear-btn" class="ns-text-link" type="button" style="flex-shrink:0;">清空</button>
+              </div>
+              <div class="ns-director-chip-row">
+                <span class="ns-director-chip-label">场景基调</span>
+                <div id="ns-director-tone-chips" class="ns-director-chips-wrap"></div>
+              </div>
+            </div>
+
             <div class="ns-director-bar">
+              <button id="ns-toggle-director-chips-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="写前点选本段重点出场角色与场景情绪节奏基调">
+                ${iconSvg('sliders', true)}<span>导演</span><span id="ns-director-active-count" class="ns-pill-tag ns-pill-accent ns-hidden">0</span>
+              </button>
               <button id="ns-gen-branches-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="卡文救星：AI 构思 3 个差异化剧情走向供选择">
                 ${iconSvg('sparkles', true)}<span>3走向</span>
               </button>
@@ -634,6 +658,79 @@ function updateTopNavStatusIndicators(book = getCurrentBook(), chapter = getActi
     const isFresh = book.chapters.length === 1 && getBookTotalWordsFast(book) === 0 && !runtimeState.zenMode;
     onboardEl.classList.toggle('ns-hidden', !isFresh);
   }
+
+  const forkPill = document.getElementById('ns-fork-origin-pill');
+  if (forkPill) {
+    const hasFork = Boolean(book.forkOrigin?.sourceBookTitle);
+    forkPill.classList.toggle('ns-hidden', !hasFork);
+    if (hasFork) {
+      forkPill.title = `魔改分叉自《${book.forkOrigin.sourceBookTitle}》第${book.forkOrigin.forkChapterIndex || 1}章：${book.forkOrigin.divergencePremise || ''}`;
+    }
+  }
+
+  const pendingDot = document.getElementById('ns-ingest-pending-dot');
+  if (pendingDot) {
+    const hasPendingPool = (book.ingestPool || []).length > 0;
+    const unIngestedMulti =
+      book.chapters.length >= 2 &&
+      book.chapters.filter((c) => getChapterWordsFast(c) >= 60 && (!c.summary?.trim() || !c.outline?.trim())).length > 0;
+    pendingDot.classList.toggle('ns-hidden', !(hasPendingPool || unIngestedMulti));
+  }
+}
+
+function renderSceneDirectorChips(book = getCurrentBook()) {
+  const sd = runtimeState.sceneDirector;
+  const cards = Array.isArray(book.characterCards) ? book.characterCards : [];
+  const validIds = new Set(cards.map((c) => c.id));
+  sd.selectedCharacterIds = (sd.selectedCharacterIds || []).filter((id) => validIds.has(id));
+
+  const castWrap = document.getElementById('ns-director-cast-chips');
+  if (castWrap) {
+    castWrap.innerHTML = cards.length
+      ? cards
+          .slice(0, 14)
+          .map((c) => {
+            const active = sd.selectedCharacterIds.includes(c.id);
+            return `<button type="button" class="ns-dir-chip ${active ? 'ns-active' : ''}" data-cast-id="${escapeHtml(c.id)}" title="${escapeHtml(c.state || c.role || '')}">${escapeHtml(c.name)}</button>`;
+          })
+          .join('')
+      : '<span style="font-size:11.5px; color:var(--ns-text-muted);">暂无角色卡（运行全书拆书或在右栏故事圣经添加后即可一键点选）</span>';
+    castWrap.querySelectorAll('[data-cast-id]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.castId;
+        const idx = sd.selectedCharacterIds.indexOf(cid);
+        if (idx === -1) sd.selectedCharacterIds.push(cid);
+        else sd.selectedCharacterIds.splice(idx, 1);
+        renderSceneDirectorChips(book);
+      })
+    );
+  }
+
+  const toneWrap = document.getElementById('ns-director-tone-chips');
+  if (toneWrap) {
+    toneWrap.innerHTML = SCENE_TONE_PRESETS.map((t) => {
+      const active = (sd.toneTags || []).includes(t);
+      return `<button type="button" class="ns-dir-chip ${active ? 'ns-active' : ''}" data-tone-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`;
+    }).join('');
+    toneWrap.querySelectorAll('[data-tone-tag]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const tag = btn.dataset.toneTag;
+        const idx = sd.toneTags.indexOf(tag);
+        if (idx === -1) sd.toneTags.push(tag);
+        else sd.toneTags.splice(idx, 1);
+        renderSceneDirectorChips(book);
+      })
+    );
+  }
+
+  const countBadge = document.getElementById('ns-director-active-count');
+  const totalSelected = sd.selectedCharacterIds.length + sd.toneTags.length;
+  if (countBadge) {
+    countBadge.textContent = String(totalSelected);
+    countBadge.classList.toggle('ns-hidden', totalSelected === 0);
+  }
+  document.getElementById('ns-toggle-director-chips-btn')?.classList.toggle('ns-active', sd.open || totalSelected > 0);
+  document.getElementById('ns-scene-director-tray')?.classList.toggle('ns-hidden', !sd.open);
 }
 
 function updateWordStatsUI(book = getCurrentBook(), chapter = getActiveChapter(book)) {
@@ -696,6 +793,7 @@ function renderChapterList(book = getCurrentBook()) {
                 <div class="ns-chapter-item-top">
                   <span class="ns-chapter-item-title">${escapeHtml(ch.title)}</span>
                   <div class="ns-chapter-item-actions">
+                    <button class="ns-icon-btn" type="button" data-action="fork" title="从此章创建魔改分叉新书">${iconSvg('gitBranch', true)}</button>
                     <button class="ns-icon-btn" type="button" data-action="up" title="上移">${iconSvg('arrowUp', true)}</button>
                     <button class="ns-icon-btn" type="button" data-action="down" title="下移">${iconSvg('arrowDown', true)}</button>
                     <button class="ns-icon-btn" type="button" data-action="delete" title="删除">${iconSvg('trash', true)}</button>
@@ -963,6 +1061,7 @@ function renderStoryBiblePanel(book = getCurrentBook(), chapter = getActiveChapt
         if (c) {
           c.name = el.value;
           saveCurrentBookDebounced();
+          renderSceneDirectorChips(book);
         }
       })
     );
@@ -1000,6 +1099,7 @@ function renderStoryBiblePanel(book = getCurrentBook(), chapter = getActiveChapt
           book.characterCards.splice(idx, 1);
           saveCurrentBookDebounced();
           renderStoryBiblePanel(book, chapter);
+          renderSceneDirectorChips(book);
         }
       })
     );
@@ -1708,6 +1808,9 @@ async function handleChapterItemAction(chapterId, action) {
   const book = getCurrentBook();
   const idx = book.chapters.findIndex((c) => c.id === chapterId);
   if (idx === -1) return;
+  if (action === 'fork') {
+    return openForkDrawerForChapter(chapterId);
+  }
   const ch = book.chapters[idx];
   if (action === 'up' && idx > 0) {
     if (book.chapters[idx - 1].volumeId !== ch.volumeId) ch.volumeId = book.chapters[idx - 1].volumeId;
@@ -1747,6 +1850,12 @@ function setGeneratingUI(busy, statusMsg = '') {
     'ns-refresh-bible-btn',
     'ns-wi-run-extract-btn',
     'ns-wi-sync-confirm-btn',
+    'ns-ing-start-btn',
+    'ns-ing-polish-wi-btn',
+    'ns-ing-sync-wi-btn',
+    'ns-plan-gen-synopsis-btn',
+    'ns-plan-archive-vols-btn',
+    'ns-plan-gen-next-btn',
     'ns-cons-ai-audit-btn',
     'ns-cons-apply-batch-btn',
     'ns-voice-run-extract-btn',
@@ -1784,6 +1893,7 @@ function renderActiveChapterFields(book = getCurrentBook()) {
   updateWordStatsUI(book, ch);
   renderBeatsList(book, ch);
   renderStoryBiblePanel(book, ch);
+  renderSceneDirectorChips(book);
   updateUndoButtonUI();
 }
 
@@ -1847,6 +1957,10 @@ async function switchBookFromShelf(bookId) {
   runtimeState.activeChapterId = norm.activeChapterId;
   runtimeState.activeBeatId = '';
   runtimeState.plotBranches = [];
+  runtimeState.plannedChapters = [];
+  runtimeState.sceneDirector.selectedCharacterIds = [];
+  runtimeState.ingest.failedChapterIds = [];
+  runtimeState.ingest.logs = [];
   runtimeState.selection = { chapterId: null, start: 0, end: 0, text: '' };
   runtimeState.undoStack = [];
   runtimeState.redoStack = [];
@@ -1910,6 +2024,8 @@ function toggleZenMode(force) {
   updateTopNavStatusIndicators();
 }
 
+let didInitialResponsiveCheck = false;
+
 function toggleStudio(forceState) {
   const overlay = document.getElementById('ns-studio-overlay');
   if (!overlay) return;
@@ -1917,7 +2033,15 @@ function toggleStudio(forceState) {
   runtimeState.isOpen = next;
   overlay.classList.toggle('ns-hidden', !next);
   if (!next) hideFloatRewriteBar();
-  if (next) renderStudioAll();
+  if (next) {
+    if (!didInitialResponsiveCheck && typeof window !== 'undefined' && window.innerWidth <= 1080) {
+      didInitialResponsiveCheck = true;
+      runtimeState.rightPanelOpen = false;
+      document.getElementById('ns-right-panel')?.classList.add('ns-collapsed');
+      document.getElementById('ns-toggle-right-btn')?.classList.remove('ns-active');
+    }
+    renderStudioAll();
+  }
 }
 
 /* ---------------- 事件绑定 ---------------- */
@@ -2008,11 +2132,15 @@ function bindStudioEvents() {
   document.getElementById('ns-quick-book-select')?.addEventListener('change', (e) => {
     if (e.target.value) switchBookFromShelf(e.target.value);
   });
+  document.getElementById('ns-fork-origin-pill')?.addEventListener('click', () => openStudioDrawer('planner', 'outline'));
+  document.getElementById('ns-top-ingest-btn')?.addEventListener('click', () => openStudioDrawer('ingest'));
+  document.getElementById('ns-top-planner-btn')?.addEventListener('click', () => openStudioDrawer('planner', 'outline'));
   document.getElementById('ns-route-status-btn')?.addEventListener('click', () => openStudioDrawer('settings', 'preset'));
   document.getElementById('ns-top-shelf-btn')?.addEventListener('click', () => openStudioDrawer('shelf', 'books'));
   document.getElementById('ns-top-wi-btn')?.addEventListener('click', () => openStudioDrawer('wi'));
   document.getElementById('ns-top-cons-btn')?.addEventListener('click', () => openStudioDrawer('consistency'));
   document.getElementById('ns-top-settings-btn')?.addEventListener('click', () => openStudioDrawer('settings', 'preset'));
+  document.getElementById('ns-chapter-fork-btn')?.addEventListener('click', () => openForkDrawerForChapter(getActiveChapter().id));
   document.getElementById('ns-undo-btn')?.addEventListener('click', handleUndo);
   document.getElementById('ns-redo-btn')?.addEventListener('click', handleRedo);
   document.getElementById('ns-zen-btn')?.addEventListener('click', () => toggleZenMode());
@@ -2263,7 +2391,16 @@ function bindStudioEvents() {
     }
   });
 
-  // 底部导演坞与卡文 3 走向
+  // 底部导演坞（出场角色/场景基调条 + 卡文 3 走向）
+  document.getElementById('ns-toggle-director-chips-btn')?.addEventListener('click', () => {
+    runtimeState.sceneDirector.open = !runtimeState.sceneDirector.open;
+    renderSceneDirectorChips(getCurrentBook());
+  });
+  document.getElementById('ns-director-clear-btn')?.addEventListener('click', () => {
+    runtimeState.sceneDirector.selectedCharacterIds = [];
+    runtimeState.sceneDirector.toneTags = [];
+    renderSceneDirectorChips(getCurrentBook());
+  });
   document.getElementById('ns-gen-branches-btn')?.addEventListener('click', handleGeneratePlotBranches);
   document.getElementById('ns-branches-regen-btn')?.addEventListener('click', handleGeneratePlotBranches);
   document.getElementById('ns-branches-close-btn')?.addEventListener('click', () =>
@@ -2371,6 +2508,7 @@ function bindStudioEvents() {
     book.characterCards.unshift({ id: uid('chr'), name: '', role: '角色', state: '', relations: '', updatedAt: Date.now() });
     saveCurrentBookDebounced();
     renderStoryBiblePanel(book, getActiveChapter(book));
+    renderSceneDirectorChips(book);
     document.querySelector('#ns-char-cards-list .ns-char-name-inp')?.focus();
   });
   document.getElementById('ns-add-thread-quick-btn')?.addEventListener('click', () => {
@@ -2548,7 +2686,7 @@ globalThis.jQuery(async () => {
       if (ctx.event_types.CONNECTION_PROFILE_LOADED) ctx.eventSource.on(ctx.event_types.CONNECTION_PROFILE_LOADED, refreshRoutes);
       if (ctx.event_types.MAIN_API_CHANGED) ctx.eventSource.on(ctx.event_types.MAIN_API_CHANGED, refreshRoutes);
     }
-    console.log('[NovelStudio] v3.0.0 三栏沉浸小说工作台已就绪');
+    console.log('[NovelStudio] v4.0.0 沉浸式小说拆书与魔改工作台已就绪');
   } catch (err) {
     console.error('[NovelStudio] 初始化失败:', err);
   }

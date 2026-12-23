@@ -123,6 +123,23 @@ export const runtimeState = {
   plotBranches: [],
   silentBibleBusy: false,
   activeDrawer: '',
+  sceneDirector: {
+    open: false,
+    selectedCharacterIds: [],
+    toneTags: [],
+  },
+  ingest: {
+    running: false,
+    paused: false,
+    cancelRequested: false,
+    lastImportedIds: [],
+    failedChapterIds: [],
+    totalTarget: 0,
+    completedCount: 0,
+    currentChapterTitle: '',
+    logs: [],
+  },
+  plannedChapters: [],
   forceFullRewriteMode: false,
   selection: {
     chapterId: null,
@@ -306,7 +323,7 @@ export function createDefaultBook(title = '未命名小说', linkedWorldBook = '
   const firstCh = createEmptyChapter(1, { title: '第1章 开篇' }, firstVol.id);
   const book = {
     bookId: uid('book'),
-    version: 11,
+    version: 12,
     bookTitle: title,
     linkedWorldBook: linkedWorldBook || '',
     globalSynopsis: '',
@@ -315,6 +332,8 @@ export function createDefaultBook(title = '未命名小说', linkedWorldBook = '
     wiOverrides: normalizeWIOverrides(null),
     glossary: [],
     characterCards: [],
+    ingestPool: [],
+    forkOrigin: null,
     plotThreads: [],
     volumes: [firstVol],
     chapters: [firstCh],
@@ -352,7 +371,7 @@ export function normalizeBookStructure(rawBook) {
 
   const book = {
     bookId: rawBook.bookId || uid('book'),
-    version: 11,
+    version: 12,
     bookTitle: rawBook.bookTitle || '未命名小说',
     linkedWorldBook: rawBook.linkedWorldBook || '',
     globalSynopsis: rawBook.globalSynopsis || '',
@@ -361,6 +380,31 @@ export function normalizeBookStructure(rawBook) {
     wiOverrides: normalizeWIOverrides(rawBook.wiOverrides),
     glossary: normalizeBookGlossary(rawBook.glossary, uid),
     characterCards: normalizeCharacterCards(rawBook.characterCards),
+    ingestPool: Array.isArray(rawBook.ingestPool)
+      ? rawBook.ingestPool
+          .filter((w) => w && typeof w === 'object' && String(w.name || '').trim() && String(w.content || '').trim())
+          .map((w) => ({
+            id: w.id || uid('wi_pool'),
+            category: ['角色', '地点', '物品', '设定'].includes(w.category) ? w.category : '设定',
+            name: String(w.name).trim(),
+            keys: Array.isArray(w.keys) ? w.keys.map((k) => String(k || '').trim()).filter(Boolean) : [String(w.name).trim()],
+            constant: Boolean(w.constant),
+            content: String(w.content).trim(),
+            sourceChapters: Array.isArray(w.sourceChapters) ? [...w.sourceChapters] : [],
+            checked: w.checked !== false,
+          }))
+      : [],
+    forkOrigin:
+      rawBook.forkOrigin && typeof rawBook.forkOrigin === 'object'
+        ? {
+            sourceBookId: String(rawBook.forkOrigin.sourceBookId || ''),
+            sourceBookTitle: String(rawBook.forkOrigin.sourceBookTitle || ''),
+            forkChapterIndex: Number(rawBook.forkOrigin.forkChapterIndex) || 1,
+            forkChapterTitle: String(rawBook.forkOrigin.forkChapterTitle || ''),
+            divergencePremise: String(rawBook.forkOrigin.divergencePremise || ''),
+            createdAt: Number(rawBook.forkOrigin.createdAt) || Date.now(),
+          }
+        : null,
     plotThreads: Array.isArray(rawBook.plotThreads)
       ? rawBook.plotThreads.map((t) => ({
           id: t.id || uid('thr'),
