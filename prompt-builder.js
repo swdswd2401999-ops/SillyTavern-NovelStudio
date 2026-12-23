@@ -8,6 +8,7 @@ import {
   DEFAULT_SUMMARY_PROMPT,
   DEFAULT_VOLUME_SUMMARY_PROMPT,
   DEFAULT_WI_EXTRACT_PROMPT,
+  getSummaryDetailPreset,
   getSTContext,
   notify,
 } from './utils.js';
@@ -81,13 +82,14 @@ export function buildChapterSummaryRequest(book, chapter) {
     '你的任务是从给定小说章节正文中提取准确的事实性记忆摘要，供后续章节续写时作为长期记忆检索使用。',
   ].join('\n');
 
+  const detailPreset = getSummaryDetailPreset(settings.summaryDetailLevel);
   const promptParts = [
     `<book_background>\n书名：《${book.bookTitle || '未命名小说'}》`,
     book.globalSynopsis?.trim() ? `全书核心设定参考：${book.globalSynopsis.trim().slice(0, 1000)}` : '',
     prevRef,
     `</book_background>`,
     `<chapter_to_summarize title="${chapter.title}">\n${safeContent}\n</chapter_to_summarize>`,
-    `<summarization_instructions>\n${(settings.summaryPromptTemplate || DEFAULT_SUMMARY_PROMPT).trim()}\n</summarization_instructions>`,
+    `<summarization_instructions>\n${(settings.summaryPromptTemplate || DEFAULT_SUMMARY_PROMPT).trim()}\n本次目标摘要篇幅：${detailPreset.rangeText}（${detailPreset.guidance}）。\n</summarization_instructions>`,
   ].filter(Boolean);
 
   return { systemPrompt, prompt: promptParts.join('\n\n') };

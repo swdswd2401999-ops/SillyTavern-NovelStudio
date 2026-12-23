@@ -231,8 +231,8 @@ export function buildSmartMemoryAndRecall(book, targetChapterId, options = {}) {
   const {
     injectMemorySummaries = true,
     enableEpisodicRecall = true,
-    maxSummaryChapters = 20,
-    maxSummaryCharsBudget = 6500,
+    maxSummaryChapters = 25,
+    maxSummaryCharsBudget = 14000,
     maxRecallChapters = 3,
     recallQueryText = '',
     worldEntries = [],
@@ -310,7 +310,7 @@ export function buildSmartMemoryAndRecall(book, targetChapterId, options = {}) {
   const maxChLimit = Number(maxSummaryChapters) || 0;
   const slicedRecentObjs = maxChLimit > 0 ? recentCandidateObjs.slice(-maxChLimit) : recentCandidateObjs;
 
-  const totalBudget = Math.max(1800, Number(maxSummaryCharsBudget) || 6500);
+  const totalBudget = Math.max(1800, Number(maxSummaryCharsBudget) || 14000);
   const volumeMemoryBlock = volumeLines.join('\n\n');
   const recallReserveBudget = enableEpisodicRecall ? Math.min(1300, Math.floor(totalBudget * 0.22)) : 0;
   const chBudget = Math.max(

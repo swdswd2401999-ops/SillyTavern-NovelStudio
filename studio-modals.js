@@ -228,6 +228,14 @@ export function buildDrawerModalElement() {
                 </div>
               </div>
               <div>
+                <div class="ns-field-label"><span>摘要详略档位（同步全局摘要）</span></div>
+                <select id="ns-ing-detail-select" class="ns-select">
+                  <option value="compact">精简（200~350字 · 省上下文）</option>
+                  <option value="detailed" selected>详尽（400~650字 · 推荐默认）</option>
+                  <option value="rich">超详（700~1100字 · 大章与深度魔改）</option>
+                </select>
+              </div>
+              <div>
                 <div class="ns-field-label"><span>写入目标世界书</span></div>
                 <div style="display:flex; gap:5px;">
                   <select id="ns-ing-wi-book-select" class="ns-select"></select>
@@ -2210,6 +2218,7 @@ async function renderDebugInspector() {
 function getIngestOptionsFromUI() {
   return {
     scope: document.getElementById('ns-ing-scope-select')?.value || 'all',
+    summaryDetailLevel: document.getElementById('ns-ing-detail-select')?.value || getSettings().summaryDetailLevel || 'detailed',
     fromCh: Math.max(1, Number(document.getElementById('ns-ing-from-ch')?.value) || 1),
     toCh: Math.max(1, Number(document.getElementById('ns-ing-to-ch')?.value) || 9999),
     extractSummary: Boolean(document.getElementById('ns-ing-cb-summary')?.checked),
@@ -2466,6 +2475,9 @@ export async function renderIngestDrawer(presetScope = '') {
     else if (scopeSel.value === 'imported' && impLen === 0) scopeSel.value = 'all';
     if (customWrap) customWrap.classList.toggle('ns-hidden', scopeSel.value !== 'custom');
   }
+
+  const detailSel = document.getElementById('ns-ing-detail-select');
+  if (detailSel) detailSel.value = getSettings().summaryDetailLevel || 'detailed';
 
   await refreshIngestWorldBookSelect();
   renderIngestProgressUI();
@@ -3046,6 +3058,10 @@ export function bindDrawerModalEvents() {
   // 全书拆书向导事件
   document.getElementById('ns-ing-scope-select')?.addEventListener('change', (e) => {
     document.getElementById('ns-ing-custom-range-wrap')?.classList.toggle('ns-hidden', e.target.value !== 'custom');
+  });
+  document.getElementById('ns-ing-detail-select')?.addEventListener('change', (e) => {
+    getSettings().summaryDetailLevel = e.target.value;
+    saveSettings();
   });
   document.getElementById('ns-ing-wi-book-select')?.addEventListener('change', (e) => {
     const book = getCurrentBook();

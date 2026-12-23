@@ -1287,7 +1287,7 @@ async function runStoryBibleUpdate(chapterId = null, manual = false) {
   else showSilentBiblePill('静默同步故事圣经…');
 
   try {
-    const req = buildSilentStoryBibleUpdateRequest(book, chapter);
+    const req = buildSilentStoryBibleUpdateRequest(book, chapter, getSettings().summaryDetailLevel);
     const raw = await callTavernLLM(req, 'summary');
     const parsed = parseSilentStoryBibleUpdateResult(raw);
     const stats = applySilentStoryBibleUpdate(book, chapter, parsed, uid);

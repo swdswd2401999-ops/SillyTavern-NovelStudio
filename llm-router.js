@@ -529,12 +529,12 @@ export async function executeRoutedLLMRequest({
 
     if (cmReady && targetProfile && targetProfile.hasApi) {
       const baseUtilMax = Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
-      const needsLargerJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency'].includes(taskType);
+      const needsLargerJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency', 'summary'].includes(taskType);
       const defaultMax =
         meta.channel === 'prose'
           ? Math.max(512, Number(settings?.proseMaxTokens) || 4096)
           : needsLargerJsonBudget
-          ? Math.max(baseUtilMax, 4096)
+          ? Math.max(baseUtilMax, 6144)
           : baseUtilMax;
       const maxTokens = Number(maxTokensOverride) > 0 ? Number(maxTokensOverride) : defaultMax;
 
@@ -652,12 +652,12 @@ export async function executeRoutedLLMRequest({
   }
 
   const baseMainUtilMax = Math.max(512, Number(settings?.utilityMaxTokens) || 2048);
-  const needsLargerMainJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency'].includes(taskType);
+  const needsLargerMainJsonBudget = ['ingest', 'planner', 'worldinfo', 'consistency', 'summary'].includes(taskType);
   const defaultMainMax =
     meta.channel === 'prose'
       ? Math.max(512, Number(settings?.proseMaxTokens) || 4096)
       : needsLargerMainJsonBudget
-      ? Math.max(baseMainUtilMax, 4096)
+      ? Math.max(baseMainUtilMax, 6144)
       : baseMainUtilMax;
   const mainMaxTokens = Number(maxTokensOverride) > 0 ? Number(maxTokensOverride) : defaultMainMax;
 

@@ -382,9 +382,25 @@ test('拆书/提炼等后台任务在路由器中完整携带预设破限，且�
   });
 
   assert.equal(calls, 3, '遇 502 和 No message generated 应自动重试 2 次并成功');
-  assert.ok(capturedMaxTokens >= 4096, '主连接拆书 max_tokens 应至少 4096');
+  assert.ok(capturedMaxTokens >= 6144, '主连接拆书 max_tokens 应至少 6144 以承载详尽摘要与多条世界书');
   assert.ok(capturedMessages.some((m) => m.content.includes('【主破限】')), '主连接拆书必须走 ChatCompletionService 携带完整破限消息栈');
   assert.equal(out, '{"summary":"成功拆解"}');
 });
+
+test('拆书摘要支持精简 / 详尽(默认 400~650字) / 超详(700~1100字) 三档切换，并同步提升细纲与世界书丰满度', () => {
+  const book = makeFixtureBook();
+  const ch2 = book.chapters[1];
+
+  const reqDefault = buildChapterIngestRequest(book, ch2, {});
+  assert.match(reqDefault.prompt, /400~650字/);
+  assert.match(reqDefault.prompt, /120~300字/);
+
+  const reqCompact = buildChapterIngestRequest(book, ch2, { summaryDetailLevel: 'compact' });
+  assert.match(reqCompact.prompt, /200~350字/);
+
+  const reqRich = buildChapterIngestRequest(book, ch2, { summaryDetailLevel: 'rich' });
+  assert.match(reqRich.prompt, /700~1100字/);
+});
+
 
 

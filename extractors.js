@@ -5,6 +5,8 @@
  * 3. 未回收伏笔 / 活跃剧情线追踪账本（Plot Threads Ledger）自动盘点、合并与时间线防剧透注入。
  */
 
+import { getSummaryDetailPreset } from './utils.js';
+
 export const DEFAULT_BOILERPLATE_STYLE = '第三人称叙事，细节扎实，人物言行符合逻辑，避免总结性套话。';
 
 export function stripReasoningAndFences(rawText) {
@@ -909,7 +911,8 @@ export function parseChapterBeatsResult(rawOutput, uidFn = (p) => `${p}_${Date.n
     .slice(0, 8);
 }
 
-export function buildSilentStoryBibleUpdateRequest(book, chapter) {
+export function buildSilentStoryBibleUpdateRequest(book, chapter, detailLevel = 'detailed') {
+  const detailPreset = getSummaryDetailPreset(detailLevel);
   const existingChars = (book.characterCards || [])
     .slice(0, 20)
     .map((c) => `- ${c.name}（${c.role || '角色'}）：现状=${c.state || '未知'}；关系=${c.relations || '未知'}`)
@@ -941,7 +944,7 @@ export function buildSilentStoryBibleUpdateRequest(book, chapter) {
     [
       '请严格按以下 JSON 对象输出（characterUpdates 仅列本章实际出场且有重要信息或状态变化的角色，最多 6 人，不收路人甲）：',
       '{',
-      '  "summary": "120~240字客观事实性本章摘要（事件结果、地点转移、人物状态与关键情报）",',
+      `  "summary": "${detailPreset.rangeText}客观详实本章摘要（${detailPreset.guidance}，请写足细节不要过简）",`,
       '  "characterUpdates": [',
       '    { "name": "角色标准名", "role": "简短定位如主角/配角/反派", "state": "本章结束时的最新位置、伤势、情绪或行动目标(15~45字)", "relations": "与主角或他人的关键关系变动(可选, 0~35字)" }',
       '  ],',

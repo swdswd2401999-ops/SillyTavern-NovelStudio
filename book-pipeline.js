@@ -3,7 +3,7 @@
  * 拆书流水线、跨章世界书聚合去重、后续大纲规划与任意章节魔改分叉引擎（纯逻辑深模块，零 DOM 依赖）
  */
 
-import { countWords } from './utils.js';
+import { countWords, getSummaryDetailPreset } from './utils.js';
 import {
   parseRobustLLMJson,
   applySilentStoryBibleUpdate,
@@ -115,12 +115,18 @@ export function buildChapterIngestRequest(book, chapter, options = {}) {
     extractCharacters: options.extractCharacters !== false,
     extractThreads: options.extractThreads !== false,
     extractWorldInfo: options.extractWorldInfo !== false,
+    summaryDetailLevel: options.summaryDetailLevel || 'detailed',
     wiCategories: Array.isArray(options.wiCategories) && options.wiCategories.length
       ? options.wiCategories
       : ['角色', '地点', '物品', '设定'],
   };
+  const detailPreset = getSummaryDetailPreset(opts.summaryDetailLevel);
 
-  const chapterText = String(chapter?.content || '').trim().slice(0, 14000);
+  const rawChapterText = String(chapter?.content || '').trim();
+  const chapterText =
+    rawChapterText.length > 20000
+      ? `${rawChapterText.slice(0, 12000)}\n\n……[中间节选省略]……\n\n${rawChapterText.slice(-8000)}`
+      : rawChapterText;
   const existingChars = (book?.characterCards || [])
     .slice(0, 18)
     .map((c) => `${c.name}${c.role ? `(${c.role})` : ''}：${c.state || '未知'}`)
@@ -139,26 +145,26 @@ export function buildChapterIngestRequest(book, chapter, options = {}) {
   const ruleLines = [];
 
   if (opts.extractSummary) {
-    schemaLines.push('  "summary": "130~240字客观高密度前情记忆摘要（覆盖核心事件、人物动态与关键转折）"');
+    schemaLines.push(`  "summary": "${detailPreset.rangeText}客观详实前情记忆摘要（${detailPreset.guidance}，请写足字数、切勿草草几句话略过）"`);
   }
   if (opts.extractOutline) {
-    schemaLines.push('  "outline": "3~5条按时间顺序排列的场景细纲（用换行分隔，例如：1. xxx\\n2. xxx）"');
+    schemaLines.push('  "outline": "4~7条按场景顺序推进的详尽细纲（用换行分隔，每条40~80字，写清地点、出场人物、核心冲突动作与结果，例如：1. xxx\\n2. xxx）"');
   }
   if (opts.extractCharacters) {
     schemaLines.push(
-      '  "characters": [{ "name": "本章实际出场的角色名", "role": "主角/女主/师父/反派/配角", "state": "本章结束时的位置、伤势、修为、目标或情绪(<=45字)", "relations": "关键关系变化(可选，<=35字)" }]'
+      '  "characters": [{ "name": "本章实际出场的角色名", "role": "主角/女主/师父/反派/配角", "state": "本章结束时的位置、伤势、修为、心理目标或关键处境(25~70字)", "relations": "关键关系变化或互动印象(可选，<=50字)" }]'
     );
     ruleLines.push('characters 仅记录本章真正出场或状态有变的重要人物，最多 6 人，绝不收录无名路人。');
   }
   if (opts.extractThreads) {
     schemaLines.push(
-      '  "threads": [{ "action": "add 或 progress 或 resolve", "title": "悬念/伏笔简明标题(<=18字)", "note": "本章推进或回收详情(<=45字)" }]'
+      '  "threads": [{ "action": "add 或 progress 或 resolve", "title": "悬念/伏笔简明标题(<=20字)", "note": "本章埋设、推进或回收的具体详情(30~80字)" }]'
     );
     ruleLines.push('threads 仅记录值得跨章追踪的重要悬念、约定或危机，无明显伏笔则输出 []。');
   }
   if (opts.extractWorldInfo) {
     schemaLines.push(
-      `  "worldEntries": [{ "category": "${opts.wiCategories.join('/')}", "name": "标准名称", "keys": ["主名", "别名或简称"], "constant": false, "content": "60~160字高密度设定事实（仅收录本章透露的新设定或重要补充）" }]`
+      `  "worldEntries": [{ "category": "${opts.wiCategories.join('/')}", "name": "标准名称", "keys": ["主名", "别名或简称"], "constant": false, "content": "120~300字详实设定档案（含外貌/性格/背景/能力/关系或地点规则，仅收录本章透露的新设定或重要补充）" }]`
     );
     ruleLines.push(
       `worldEntries 仅提取属于 [${opts.wiCategories.join('、')}] 且对后续连载有长期参考价值的重要设定（角色/地点/器物功法/势力规则），每章最多 8 条；若已在下方已建档案中出现但本章补充了重要新信息，仍请沿用同一标准 name 输出增量内容以便合并。`
