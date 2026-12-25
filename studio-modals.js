@@ -1426,16 +1426,12 @@ async function handleSyncCandidatesToWorldInfo() {
 
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
-  let targetBookName = document.getElementById('ns-wi-target-select')?.value?.trim() || '';
-  if (!targetBookName) {
-    targetBookName = `${book.bookTitle || '小说'}设定集`.replace(/[\\/:*?"<>|]/g, '_');
-    await saveWorldBookData(targetBookName, { entries: {} });
-    book.linkedWorldBook = targetBookName;
-  }
+  const existingName = document.getElementById('ns-wi-target-select')?.value?.trim() || '';
+  const targetBookName = existingName || `${book.bookTitle || '小说'}设定集`.replace(/[\\/:*?"<>|]/g, '_');
 
   setGeneratingUI(true, `正在写入世界书「${targetBookName}」...`);
   try {
-    let wiData = (await loadWorldBookData(targetBookName)) || { entries: {} };
+    let wiData = existingName ? (await loadWorldBookData(targetBookName)) || { entries: {} } : { entries: {} };
     if (!wiData.entries || typeof wiData.entries !== 'object') wiData.entries = {};
 
     const entriesValues = Object.values(wiData.entries);
@@ -1480,7 +1476,9 @@ async function handleSyncCandidatesToWorldInfo() {
 
     saveCurrentBookDebounced();
     runtimeState.wiCandidates = runtimeState.wiCandidates.filter((c) => !c.checked);
-    await refreshWITargetBookSelector();
+    runtimeState.wiExistingCount = Object.keys(wiData.entries).length;
+    const countSpan = document.getElementById('ns-wi-existing-count');
+    if (countSpan) countSpan.textContent = `已有 ${runtimeState.wiExistingCount} 条`;
     renderWICandidatesList();
     updateTopNavStatusIndicators(book);
     notify(
@@ -2694,16 +2692,12 @@ async function handleSyncIngestPoolToWorldInfo() {
   const selected = (book.ingestPool || []).filter((e) => e.checked && e.name?.trim() && e.content?.trim());
   if (!selected.length) return notify('warning', '请至少勾选一条聚合世界书设定');
 
-  let targetBookName = document.getElementById('ns-ing-wi-book-select')?.value?.trim() || book.linkedWorldBook || '';
-  if (!targetBookName) {
-    targetBookName = `${book.bookTitle || '小说'}世界书`.replace(/[\\/:*?"<>|]/g, '_');
-    await saveWorldBookData(targetBookName, { entries: {} });
-    book.linkedWorldBook = targetBookName;
-  }
+  const existingName = document.getElementById('ns-ing-wi-book-select')?.value?.trim() || book.linkedWorldBook || '';
+  const targetBookName = existingName || `${book.bookTitle || '小说'}世界书`.replace(/[\\/:*?"<>|]/g, '_');
 
   setGeneratingUI(true, `正在批量写入 ${selected.length} 条至世界书「${targetBookName}」...`);
   try {
-    let wiData = (await loadWorldBookData(targetBookName)) || { entries: {} };
+    let wiData = existingName ? (await loadWorldBookData(targetBookName)) || { entries: {} } : { entries: {} };
     if (!wiData.entries || typeof wiData.entries !== 'object') wiData.entries = {};
     const existingList = Object.values(wiData.entries);
 
@@ -2755,8 +2749,10 @@ async function handleSyncIngestPoolToWorldInfo() {
     book.ingestPool = (book.ingestPool || []).filter((e) => !selectedIdSet.has(e.id));
     await dbSaveBook(book);
 
+    runtimeState.wiExistingCount = Object.keys(wiData.entries).length;
     await refreshIngestWorldBookSelect();
-    await refreshWITargetBookSelector();
+    const countSpan = document.getElementById('ns-wi-existing-count');
+    if (countSpan) countSpan.textContent = `已有 ${runtimeState.wiExistingCount} 条`;
     renderIngestPoolList();
     renderIngestProgressUI();
     updateTopNavStatusIndicators(book);

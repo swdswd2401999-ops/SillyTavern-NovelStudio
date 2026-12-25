@@ -12,6 +12,8 @@ import {
   pushUndoSnapshot,
   popUndoSnapshot,
   popRedoSnapshot,
+  createStandardWIEntry,
+  saveWorldBookData,
 } from '../state.js';
 import { dbGetBook, dbDeleteBook, __resetDbForTest } from '../db.js';
 import { countWords } from '../utils.js';
@@ -83,3 +85,57 @@ test('撤销 / 重做双栈对称且新写入清空 Redo 栈', () => {
   pushUndoSnapshot(ch);
   assert.equal(runtimeState.redoStack.length, 0, '新的编辑历史应清空失效的 Redo 分支');
 });
+
+test('批量写入世界书绝不调用带 DOM 副作用的 ctx.createWorldInfoEntry，且 updateWorldInfoList / saveWorldInfo 挂起时不会死等', async () => {
+  const origST = globalThis.SillyTavern;
+  const origFetch = globalThis.fetch;
+  let sideEffectCalls = 0;
+  let restEditCalls = 0;
+
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      worldNames: [],
+      createWorldInfoEntry() {
+        sideEffectCalls++;
+        return { uid: 999 };
+      },
+      // 模拟酒馆 saveWorldInfo 永久挂起（或超时不返）
+      saveWorldInfo() {
+        return new Promise(() => {});
+      },
+      // 模拟酒馆 updateWorldInfoList 永久挂起
+      updateWorldInfoList() {
+        return new Promise(() => {});
+      },
+      getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    }),
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/worldinfo/edit')) {
+      restEditCalls++;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  try {
+    const wiData = { entries: {} };
+    const e1 = createStandardWIEntry('测试世界书', wiData);
+    const e2 = createStandardWIEntry('测试世界书', wiData);
+    assert.equal(sideEffectCalls, 0, '批量建条目应纯内存构造标准结构，绝不循环触发酒馆 createWorldInfoEntry DOM 副作用');
+    assert.notEqual(e1.uid, e2.uid);
+    assert.equal(Object.keys(wiData.entries).length, 2);
+
+    // 即使 saveWorldInfo 与 updateWorldInfoList 双双卡死，仍应在超时后自动回退 /api/worldinfo/edit 并迅速完成
+    const ok = await Promise.race([
+      saveWorldBookData('测试世界书', wiData, { timeoutMs: 40 }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('saveWorldBookData 卡死超时！')), 500)),
+    ]);
+    assert.equal(ok, true);
+    assert.equal(restEditCalls, 1, 'saveWorldInfo 挂起超时后应自动回退直连 /api/worldinfo/edit');
+  } finally {
+    globalThis.SillyTavern = origST;
+    globalThis.fetch = origFetch;
+  }
+});
+

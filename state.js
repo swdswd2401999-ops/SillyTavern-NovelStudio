@@ -763,29 +763,56 @@ export function listAvailableWorldBooks() {
   return [...names].filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-export async function loadWorldBookData(bookName) {
+function withTimeout(promise, ms, timeoutMessage = '操作超时') {
+  const limit = Math.max(20, Number(ms) || 10000);
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(timeoutMessage)), limit);
+  });
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    if (timerId !== null) clearTimeout(timerId);
+  });
+}
+
+async function fetchJsonWithTimeout(url, options = {}, ms = 12000) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), Math.max(50, Number(ms) || 12000)) : null;
+  try {
+    const resp = await fetch(url, controller ? { ...options, signal: controller.signal } : options);
+    return resp;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
+export async function loadWorldBookData(bookName, options = {}) {
   if (!bookName) return null;
   const ctx = getSTContext();
+  const timeoutMs = Number(options?.timeoutMs) || 10000;
 
   if (typeof ctx?.loadWorldInfo === 'function') {
     try {
-      const data = await ctx.loadWorldInfo(bookName);
+      const data = await withTimeout(ctx.loadWorldInfo(bookName), timeoutMs, '读取世界书超时');
       if (data && typeof data === 'object') {
         if (!data.entries || typeof data.entries !== 'object') data.entries = {};
         return data;
       }
     } catch (err) {
-      console.warn('[NovelStudio] ctx.loadWorldInfo 回退 REST:', err);
+      console.warn('[NovelStudio] ctx.loadWorldInfo 异常或超时，回退 REST:', err);
     }
   }
 
   if (typeof ctx?.getRequestHeaders === 'function' && typeof fetch === 'function') {
     try {
-      const resp = await fetch('/api/worldinfo/get', {
-        method: 'POST',
-        headers: ctx.getRequestHeaders(),
-        body: JSON.stringify({ name: bookName }),
-      });
+      const resp = await fetchJsonWithTimeout(
+        '/api/worldinfo/get',
+        {
+          method: 'POST',
+          headers: ctx.getRequestHeaders(),
+          body: JSON.stringify({ name: bookName }),
+        },
+        timeoutMs
+      );
       if (resp.ok) {
         const data = await resp.json();
         if (data && typeof data === 'object') {
@@ -800,41 +827,67 @@ export async function loadWorldBookData(bookName) {
   return null;
 }
 
-export async function saveWorldBookData(bookName, wiData) {
+export async function saveWorldBookData(bookName, wiData, options = {}) {
   if (!bookName || !wiData) throw new Error('世界书名称或数据为空');
   const ctx = getSTContext();
+  const timeoutMs = Number(options?.timeoutMs) || 8000;
+
+  const ensureNameRegistered = () => {
+    if (Array.isArray(ctx?.worldNames) && !ctx.worldNames.includes(bookName)) ctx.worldNames.push(bookName);
+    if (Array.isArray(ctx?.world_names) && !ctx.world_names.includes(bookName)) ctx.world_names.push(bookName);
+  };
+
+  const triggerNonBlockingListRefresh = () => {
+    if (typeof ctx?.updateWorldInfoList === 'function') {
+      // 严禁在主写入链路上阻塞 await updateWorldInfoList()（酒馆重绘全部世界书 DOM 极易在手机端造成长达数十秒卡死）
+      Promise.resolve()
+        .then(() => ctx.updateWorldInfoList())
+        .catch((err) => console.warn('[NovelStudio] 后台刷新世界书列表异常:', err));
+    }
+  };
+
+  let savedViaCtx = false;
+  let lastErr = null;
 
   if (typeof ctx?.saveWorldInfo === 'function') {
-    await ctx.saveWorldInfo(bookName, wiData, true);
-    if (typeof ctx.updateWorldInfoList === 'function') await ctx.updateWorldInfoList();
-    return true;
-  }
-
-  if (typeof ctx?.getRequestHeaders === 'function' && typeof fetch === 'function') {
-    const resp = await fetch('/api/worldinfo/edit', {
-      method: 'POST',
-      headers: ctx.getRequestHeaders(),
-      body: JSON.stringify({ name: bookName, data: wiData }),
-    });
-    if (!resp.ok) throw new Error(`写入世界书接口返回 HTTP ${resp.status}`);
-    if (typeof ctx.updateWorldInfoList === 'function') await ctx.updateWorldInfoList();
-    return true;
-  }
-
-  throw new Error('当前酒馆环境未暴露 saveWorldInfo 或 getRequestHeaders 接口');
-}
-
-export function createStandardWIEntry(bookName, wiData) {
-  const ctx = getSTContext();
-  if (typeof ctx?.createWorldInfoEntry === 'function') {
     try {
-      const created = ctx.createWorldInfoEntry(bookName, wiData);
-      if (created && typeof created === 'object') return created;
-    } catch {
-      // fallback below
+      await withTimeout(ctx.saveWorldInfo(bookName, wiData, true), timeoutMs, '酒馆 saveWorldInfo 响应超时');
+      savedViaCtx = true;
+    } catch (err) {
+      lastErr = err;
+      console.warn('[NovelStudio] ctx.saveWorldInfo 失败或超时，自动回退直连 /api/worldinfo/edit:', err);
     }
   }
 
+  if (!savedViaCtx) {
+    if (typeof ctx?.getRequestHeaders === 'function' && typeof fetch === 'function') {
+      const resp = await fetchJsonWithTimeout(
+        '/api/worldinfo/edit',
+        {
+          method: 'POST',
+          headers: ctx.getRequestHeaders(),
+          body: JSON.stringify({ name: bookName, data: wiData }),
+        },
+        Math.max(timeoutMs, 12000)
+      );
+      if (!resp.ok) {
+        throw new Error(`写入世界书接口返回 HTTP ${resp.status}`);
+      }
+    } else {
+      throw lastErr || new Error('当前酒馆环境未暴露 saveWorldInfo 或 getRequestHeaders 接口');
+    }
+  }
+
+  ensureNameRegistered();
+  triggerNonBlockingListRefresh();
+  return true;
+}
+
+/**
+ * 纯内存构造标准 SillyTavern 世界书条目对象：
+ * 严禁在批量写入循环中调用 ctx.createWorldInfoEntry（酒馆内部会逐条触发 DOM 重绘与防抖保存导致浏览器卡死）。
+ */
+export function createStandardWIEntry(_bookName, wiData) {
   if (!wiData.entries || typeof wiData.entries !== 'object') wiData.entries = {};
   const existingUids = Object.values(wiData.entries)
     .map((e) => Number(e?.uid))
