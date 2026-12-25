@@ -272,6 +272,73 @@ export async function callTavernLLM(
   }
 }
 
+/* ---------------- 段落与句子边界安全截断工具 ---------------- */
+
+/**
+ * 从文本末尾截取最多 maxChars 字符，并在开头窗口内优先对齐到段落换行或句末标点，
+ * 避免上下文开头从半句话或半个引号中间生硬腰斩。
+ */
+export function sliceTailAtBoundary(text, maxChars) {
+  const src = String(text ?? '');
+  const limit = Number(maxChars) || 0;
+  if (!src || limit <= 0) return '';
+  if (src.length <= limit) return src;
+
+  const raw = src.slice(-limit);
+  const searchLimit = Math.min(Math.floor(raw.length * 0.25), 240);
+  if (searchLimit < 8) return raw;
+
+  const lead = raw.slice(0, searchLimit);
+  // 1. 优先对齐到段落换行符
+  const nlIdx = lead.indexOf('\n');
+  if (nlIdx !== -1) {
+    const trimmed = raw.slice(nlIdx + 1).replace(/^\s+/, '');
+    if (trimmed.length >= raw.length * 0.5) return trimmed;
+  }
+
+  // 2. 退而对齐到首个句末标点（兼容紧随其后的中文/英文右引号或右括号）
+  const sentMatch = lead.match(/[。！？!?…][”’」』"'）\]]*/);
+  if (sentMatch && sentMatch.index !== undefined) {
+    const cutPos = sentMatch.index + sentMatch[0].length;
+    const trimmed = raw.slice(cutPos).replace(/^\s+/, '');
+    if (trimmed.length >= raw.length * 0.5) return trimmed;
+  }
+
+  return raw;
+}
+
+/**
+ * 从文本开头截取最多 maxChars 字符，并在末尾窗口内优先对齐到段落换行或句末标点。
+ */
+export function sliceHeadAtBoundary(text, maxChars) {
+  const src = String(text ?? '');
+  const limit = Number(maxChars) || 0;
+  if (!src || limit <= 0) return '';
+  if (src.length <= limit) return src;
+
+  const raw = src.slice(0, limit);
+  const tailWindow = Math.min(Math.floor(raw.length * 0.25), 180);
+  if (tailWindow < 8) return raw;
+
+  const minCut = raw.length - tailWindow;
+  const nlIdx = raw.lastIndexOf('\n');
+  if (nlIdx >= minCut) {
+    const trimmed = raw.slice(0, nlIdx).trimEnd();
+    if (trimmed.length >= raw.length * 0.5) return trimmed;
+  }
+
+  const tail = raw.slice(minCut);
+  let lastEnd = -1;
+  for (const m of tail.matchAll(/[。！？!?…][”’」』"'）\]]*/g)) {
+    if (m.index !== undefined) lastEnd = minCut + m.index + m[0].length;
+  }
+  if (lastEnd >= minCut && lastEnd >= raw.length * 0.5) {
+    return raw.slice(0, lastEnd).trimEnd();
+  }
+
+  return raw;
+}
+
 /* ---------------- 续写与改写请求构建（单轨文风 + 单遍世界书） ---------------- */
 
 export async function buildContinuationRequest(book, chapter, targetWords, maxContextChars, options = {}) {
@@ -289,17 +356,24 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   let remainingBudget = maxContextChars;
   const recentSegments = [];
+  let budgetExhaustedByCurrent = false;
   if (chapter.content?.trim()) {
-    const curSlice = chapter.content.slice(-remainingBudget);
+    const rawCur = chapter.content;
+    budgetExhaustedByCurrent = rawCur.length >= remainingBudget;
+    const curSlice = sliceTailAtBoundary(rawCur, remainingBudget);
     recentSegments.unshift(`【${chapter.title}（当前已写正文）】\n${curSlice}`);
     remainingBudget -= curSlice.length;
   }
-  for (let i = chIndex - 1; i >= 0 && remainingBudget > 400; i--) {
-    const prevContent = book.chapters[i].content?.trim();
-    if (prevContent) {
-      const slice = prevContent.slice(-remainingBudget);
-      recentSegments.unshift(`【${book.chapters[i].title}（前章末尾衔接）】\n${slice}`);
-      remainingBudget -= slice.length;
+  if (!budgetExhaustedByCurrent) {
+    for (let i = chIndex - 1; i >= 0 && remainingBudget > 400; i--) {
+      const prevContent = book.chapters[i].content?.trim();
+      if (prevContent) {
+        const exhausted = prevContent.length >= remainingBudget;
+        const slice = sliceTailAtBoundary(prevContent, remainingBudget);
+        recentSegments.unshift(`【${book.chapters[i].title}（前章末尾衔接）】\n${slice}`);
+        remainingBudget -= slice.length;
+        if (exhausted) break;
+      }
     }
   }
   const recentTextJoined = recentSegments.join('\n\n');
@@ -476,10 +550,10 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     layerSpecs: [
       { key: 'sys_voice', label: '系统与文风指令', text: `${systemPrompt}\n${promptVoiceSampleBlock}` },
       { key: 'preset', label: '借用酒馆预设与预填充', text: presetJoinedText },
-      { key: 'world_char', label: '角色卡与世界书设定', text: `${bookInfoBlock}\n${stableWorldCharBlock}\n${dynamicWiBlock}` },
+      { key: 'world_char', label: '角色卡与世界书设定', text: `${bookInfoBlock}\n${stableWorldCharBlock}\n${characterCardsBlock}\n${dynamicWiBlock}` },
       { key: 'memory_recall', label: '双层记忆与跨卷唤醒', text: `${archivedVolumeWrapBlock}\n${dynamicMemoryWrapBlock}` },
       { key: 'threads_glossary', label: '伏笔账本与标准词表', text: `${glossaryPromptBlock}\n${threadsPromptBlock}` },
-      { key: 'recent_prose', label: '紧邻上文衔接', text: storySoFarBlock },
+      { key: 'recent_prose', label: '紧邻上文衔接', text: useAssistantStory ? recentTextJoined : storySoFarBlock },
       { key: 'plan_task', label: '本章细纲与续写指令', text: currentPlanAndTaskBlock },
     ],
     recalledChapters,
@@ -494,8 +568,8 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
   const settings = getSettings();
   const fullText = chapter.content || '';
   const targetText = fullText.slice(rangeStart, rangeEnd);
-  const beforeContext = fullText.slice(Math.max(0, rangeStart - 450), rangeStart);
-  const afterContext = fullText.slice(rangeEnd, Math.min(fullText.length, rangeEnd + 450));
+  const beforeContext = sliceTailAtBoundary(fullText.slice(0, rangeStart), 450);
+  const afterContext = sliceHeadAtBoundary(fullText.slice(rangeEnd), 450);
 
   // v2.1.0：单遍加载所有关联世界书
   const preloadedWI = await loadAllAvailableWorldEntryBuckets(book);
@@ -634,7 +708,7 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
     layerSpecs: [
       { key: 'sys_voice', label: '系统与文风指令', text: `${systemPrompt}\n${promptVoiceSampleBlock}` },
       { key: 'preset', label: '借用酒馆预设与预填充', text: presetJoinedText },
-      { key: 'world_char', label: '角色卡与世界书设定', text: `${bookCtxBlock}\n${stableWorldCharBlock}\n${dynamicWiBlock}` },
+      { key: 'world_char', label: '角色卡与世界书设定', text: `${bookCtxBlock}\n${stableWorldCharBlock}\n${characterCardsBlock}\n${dynamicWiBlock}` },
       { key: 'memory_recall', label: '双层记忆与跨卷唤醒', text: `${archivedVolumeWrapBlock}\n${dynamicMemoryWrapBlock}` },
       { key: 'threads_glossary', label: '伏笔账本与标准词表', text: `${glossaryPromptBlock}\n${threadsPromptBlock}` },
       { key: 'recent_prose', label: '选段前后衔接语境', text: surroundingBlock },
@@ -655,8 +729,8 @@ export async function buildInlineInsertRequest(book, chapter, cursorPos, instruc
   const settings = getSettings();
   const fullText = String(chapter.content || '');
   const safePos = Math.max(0, Math.min(Number(cursorPos) || 0, fullText.length));
-  const beforeCursor = fullText.slice(Math.max(0, safePos - 1400), safePos);
-  const afterCursor = fullText.slice(safePos, Math.min(fullText.length, safePos + 700));
+  const beforeCursor = sliceTailAtBoundary(fullText.slice(0, safePos), 1400);
+  const afterCursor = sliceHeadAtBoundary(fullText.slice(safePos), 700);
 
   const preloadedWI = await loadAllAvailableWorldEntryBuckets(book);
   const presetPayload = collectBorrowedPresetPayload({

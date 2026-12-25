@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildChapterIngestRequest,
+  prioritizeExistingEntitiesForChapter,
   parseChapterIngestResult,
   mergeWorldInfoIntoPool,
   applyChapterIngestResult,
@@ -474,6 +475,56 @@ test('流式通道中途断流假死时触发空闲超时保护，且 generateRa
   await assert.rejects(reqPromise, /中止/);
   assert.ok(Date.now() - t0 < 800, 'generateRaw 退避重试等待期间点击中止应立即响应，绝不等满 3 秒');
   assert.equal(rawCalls, 1);
+});
+
+test('长篇中后期拆书优先匹配本章正文提及的已有角色、世界书候选池条目与伏笔（不再只死截前 18/45 条）', () => {
+  const book = createDefaultBook('百章长篇防漏测', '测试世界书');
+
+  // 构造 30 个旧角色（主角在索引 0，新卷反派在索引 29）
+  book.characterCards = Array.from({ length: 30 }, (_, i) => ({
+    id: `c_${i}`,
+    name: i === 0 ? '林越' : i === 29 ? '幽冥圣女' : `早期路人甲${i}`,
+    role: i === 0 ? '主角' : '配角',
+    state: `状态${i}`,
+    updatedAt: 1000 + i,
+  }));
+
+  // 构造 70 条已有世界书候选池条目（第 68 条为新卷核心秘境，使用别名触发）
+  book.ingestPool = Array.from({ length: 70 }, (_, i) => ({
+    id: `w_${i}`,
+    category: i === 68 ? '地点' : '设定',
+    name: i === 68 ? '九幽寒渊' : `早期设定条目${i}`,
+    keys: i === 68 ? ['九幽寒渊', '寒渊秘境'] : [`早期设定条目${i}`],
+    constant: i === 5,
+    content: '设定说明',
+    sourceChapters: [i + 1],
+    updatedAt: 1000 + i,
+  }));
+
+  // 构造 25 条活跃伏笔（第 24 条与本章相关）
+  book.plotThreads = Array.from({ length: 25 }, (_, i) => ({
+    id: `t_${i}`,
+    title: i === 24 ? '寒渊封印异动之谜' : `早期支线伏笔${i}`,
+    status: 'active',
+    latestNote: `进展${i}`,
+    updatedAt: 1000 + i,
+  }));
+
+  const lateChapter = createEmptyChapter(120, {
+    title: '第120章 寒渊再遇',
+    content: '林越踏入寒渊秘境深处，竟与幽冥圣女狭路相逢，二人脚下的寒渊封印剧烈震颤。',
+  });
+
+  const prioritized = prioritizeExistingEntitiesForChapter(book, `${lateChapter.title}\n${lateChapter.content}`);
+  assert.ok(prioritized.cards.some((c) => c.name === '幽冥圣女'), '第 30 号新卷角色在正文出现时必须排进参考清单');
+  assert.ok(prioritized.cards.some((c) => c.name === '林越'), '主角与命中角色必须排在最前');
+  assert.ok(prioritized.poolEntries.some((e) => e.name === '九幽寒渊'), '第 69 号世界书条目通过别名「寒渊秘境」命中时必须排进参考清单');
+  assert.ok(prioritized.threads.some((t) => t.title === '寒渊封印异动之谜'), '第 25 号活跃伏笔被本章关键词命中时必须排进参考清单');
+
+  const req = buildChapterIngestRequest(book, lateChapter);
+  assert.match(req.prompt, /幽冥圣女/, '拆书提示词 <known_characters> 必须包含本章提及的后期角色');
+  assert.match(req.prompt, /九幽寒渊/, '拆书提示词 <already_collected_world_entities> 必须包含本章别名命中的后期世界书条目');
+  assert.match(req.prompt, /寒渊封印异动之谜/, '拆书提示词 <active_threads> 必须包含本章关联的后期伏笔');
 });
 
 

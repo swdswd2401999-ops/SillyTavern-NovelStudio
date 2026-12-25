@@ -106,6 +106,64 @@ function mergeContentDeduplicatingSentences(existingContent, incomingContent) {
 /* ---------------- 1. 单章合并结构化拆书（1-Pass Combined Ingestion） ---------------- */
 
 /**
+ * 按「本章正文命中优先 + 核心主角/常驻设定优先 + 最近更新/新近出场优先」筛选已有档案清单，
+ * 避免百章长篇拆书到中后期时仅截前 18/45 条而遗漏新卷实体、导致重复建条或名称分裂。
+ */
+export function prioritizeExistingEntitiesForChapter(book, chapterText = '', options = {}) {
+  const maxChars = Math.max(1, Number(options.maxChars) || 20);
+  const maxThreads = Math.max(1, Number(options.maxThreads) || 18);
+  const maxPool = Math.max(1, Number(options.maxPool) || 50);
+  const textLower = String(chapterText || '').toLowerCase();
+
+  const cards = (Array.isArray(book?.characterCards) ? book.characterCards : [])
+    .filter((c) => c?.name?.trim())
+    .map((c, idx) => {
+      const nameLow = c.name.trim().toLowerCase();
+      const hit = textLower && nameLow.length >= 1 && textLower.includes(nameLow) ? 100 : 0;
+      const isMain = /主角|女主|男主/.test(c.role || '') ? 20 : 0;
+      const updated = Number(c.updatedAt) || 0;
+      return { item: c, score: hit + isMain, updated, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.updated - a.updated || b.idx - a.idx)
+    .slice(0, maxChars)
+    .map((x) => x.item);
+
+  const threads = (Array.isArray(book?.plotThreads) ? book.plotThreads : [])
+    .filter((t) => t && (t.status === 'active' || t.status === 'progressed') && t.title?.trim())
+    .map((t, idx) => {
+      const tokens = String(t.title || '')
+        .split(/[^\u4e00-\u9fa5A-Za-z0-9·_-]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => s.length >= 2);
+      const hit = textLower && tokens.some((tok) => textLower.includes(tok)) ? 100 : 0;
+      const updated = Number(t.updatedAt) || 0;
+      return { item: t, score: hit, updated, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.updated - a.updated || b.idx - a.idx)
+    .slice(0, maxThreads)
+    .map((x) => x.item);
+
+  const poolEntries = (Array.isArray(book?.ingestPool) ? book.ingestPool : [])
+    .filter((e) => e?.name?.trim())
+    .map((e, idx) => {
+      const nameClean = e.name.trim();
+      const terms = [nameClean, ...(Array.isArray(e.keys) ? e.keys : [])]
+        .map((k) => String(k || '').trim().toLowerCase())
+        .filter((k) => k.length >= 2 || (k.length === 1 && k === nameClean.toLowerCase()));
+      const hit = textLower && terms.some((k) => textLower.includes(k)) ? 100 : 0;
+      const constantBonus = e.constant ? 15 : 0;
+      const updated = Number(e.updatedAt) || 0;
+      const freq = Array.isArray(e.sourceChapters) ? e.sourceChapters.length : 0;
+      return { item: e, score: hit + constantBonus, updated, freq, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.updated - a.updated || b.freq - a.freq || b.idx - a.idx)
+    .slice(0, maxPool)
+    .map((x) => x.item);
+
+  return { cards, threads, poolEntries };
+}
+
+/**
  * 构造单章合并提炼请求：根据用户勾选字段动态裁剪 JSON Schema，一次请求完成摘要/细纲/人物/伏笔/世界书提取
  */
 export function buildChapterIngestRequest(book, chapter, options = {}) {
@@ -127,17 +185,17 @@ export function buildChapterIngestRequest(book, chapter, options = {}) {
     rawChapterText.length > 20000
       ? `${rawChapterText.slice(0, 12000)}\n\n……[中间节选省略]……\n\n${rawChapterText.slice(-8000)}`
       : rawChapterText;
-  const existingChars = (book?.characterCards || [])
-    .slice(0, 18)
+
+  const { cards: prioritizedChars, threads: prioritizedThreads, poolEntries: prioritizedPool } =
+    prioritizeExistingEntitiesForChapter(book, `${chapter?.title || ''}\n${rawChapterText}`);
+
+  const existingChars = prioritizedChars
     .map((c) => `${c.name}${c.role ? `(${c.role})` : ''}：${c.state || '未知'}`)
     .join('\n');
-  const existingThreads = (book?.plotThreads || [])
-    .filter((t) => t.status === 'active' || t.status === 'progressed')
-    .slice(0, 15)
+  const existingThreads = prioritizedThreads
     .map((t) => `- ${t.title}${t.latestNote ? `（${t.latestNote}）` : ''}`)
     .join('\n');
-  const existingPoolNames = (book?.ingestPool || [])
-    .slice(0, 45)
+  const existingPoolNames = prioritizedPool
     .map((e) => `[${e.category}]${e.name}`)
     .join('、');
 

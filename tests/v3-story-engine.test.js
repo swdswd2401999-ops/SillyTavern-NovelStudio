@@ -12,7 +12,7 @@ import {
 } from '../extractors.js';
 
 import { buildFinalMessagesAndRawPayload } from '../llm-router.js';
-import { buildContinuationRequest, buildInlineInsertRequest } from '../prompt-builder.js';
+import { buildContinuationRequest, buildInlineInsertRequest, sliceTailAtBoundary, sliceHeadAtBoundary } from '../prompt-builder.js';
 import { normalizeBookStructure } from '../state.js';
 
 test('卡文 3 走向提案：生成请求并容错解析 3 张差异化剧情分支卡', () => {
@@ -201,6 +201,64 @@ test('光标处原地插写（buildInlineInsertRequest）：精确携带光标�
     assert.match(req.prompt, /第二段：屋内已经空无一人/);
     assert.match(req.prompt, /门轴刺耳声/);
     assert.match(req.prompt, /300/);
+  } finally {
+    delete globalThis.SillyTavern;
+  }
+});
+
+test('透视镜统计修正（inspectorMeta）：默认 Assistant 续接模式下准确计入紧邻上文与角色卡，且超长上下文按段落/句子边界截断不腰斩', async () => {
+  // 1. 直接校验段落与句子边界安全截断工具
+  const multiPara = '第一段很长很长的前情铺垫内容。\n\n第二段才是关键对峙场景：寒风吹过屋檐，剑意骤起。\n\n第三段收尾落笔，众人屏息以待。';
+  const tailPara = sliceTailAtBoundary(multiPara, 52);
+  assert.ok(tailPara.startsWith('第二段才是关键对峙场景'), `应优先对齐到段落换行起始，实际: ${tailPara}`);
+  assert.ok(!tailPara.includes('前情铺垫'), '不应残留第一段半截残句');
+
+  const singleLongPara = '这是一句很长很长的前置描写用来测试句末标点对齐能力。「别回头！」他猛地拉住对方衣袖，转身跃入暗巷之中，身后火光瞬间冲天而起。';
+  const tailKeepQuote = sliceTailAtBoundary(singleLongPara, 48);
+  assert.ok(tailKeepQuote.startsWith('「别回头！」他猛地拉住对方衣袖'), `切点落在句号前时应完整保留后续引号句，实际: ${tailKeepQuote}`);
+  const tailSkipHalfQuote = sliceTailAtBoundary(singleLongPara, 34);
+  assert.ok(tailSkipHalfQuote.startsWith('他猛地拉住对方衣袖'), `切点落在引号内时应跳过闭合引号对齐下一句，实际: ${tailSkipHalfQuote}`);
+
+  const headPara = sliceHeadAtBoundary(multiPara, 42);
+  assert.ok(headPara.endsWith('第一段很长很长的前情铺垫内容。') || headPara.endsWith('剑意骤起。'), `头部截断应对齐段落或句末，实际: ${headPara}`);
+
+  // 2. 校验默认 Assistant 续接模式下 inspectorMeta.layerSpecs 的 recent_prose 与 world_char 不再漏计
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      extensionSettings: {
+        novel_studio: {
+          assistantContinuationMode: true,
+          includeCharCard: false,
+          includeWorldInfo: false,
+          injectMemorySummaries: false,
+          injectPlotThreads: false,
+          injectGlossary: false,
+          presetBridge: { enabled: false },
+          defaultSystemPrompt: '默认系统提示',
+        },
+      },
+      chatMetadata: {},
+      characters: [],
+    }),
+  };
+
+  try {
+    const book = normalizeBookStructure({
+      bookTitle: '透视镜精度测试',
+      characterCards: [{ id: 'c1', name: '沈青舟', role: '主角', state: '重伤潜伏客栈', relations: '被追杀' }],
+      chapters: [
+        { id: 'c1', title: '第1章', content: '上一章末尾内容不应混入。' },
+        { id: 'c2', title: '第2章', content: multiPara, nextBeat: '拔剑破局' },
+      ],
+    });
+
+    const req = await buildContinuationRequest(book, book.chapters[1], 800, 52);
+    const recentLayer = req.inspectorMeta.layerSpecs.find((l) => l.key === 'recent_prose');
+    const worldCharLayer = req.inspectorMeta.layerSpecs.find((l) => l.key === 'world_char');
+
+    assert.ok(recentLayer && recentLayer.text.includes('第二段才是关键对峙场景'), 'Assistant 续接模式下透视镜 recent_prose 必须包含实际注入的紧邻上文');
+    assert.ok(!recentLayer.text.includes('上一章末尾内容'), '当前章已占满上下文预算时，边界微调不应误拉入上一章残段');
+    assert.ok(worldCharLayer && worldCharLayer.text.includes('沈青舟'), '透视镜 world_char 应计入角色实时状态卡占用');
   } finally {
     delete globalThis.SillyTavern;
   }
