@@ -50,3 +50,26 @@ test('studio-modals.js 避免不可响应的固定内联 2fr 1fr 栅格（改用
     '模型路由配置行不应硬编码内联 2fr 1fr，应改用响应式类名以便手机端单列堆叠'
   );
 });
+
+test('手机端续写预览具备全屏文学阅读视图、衔接上文、智能不抢滚动与底部吸顶操作栏', () => {
+  const css = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'index.js'), 'utf8');
+  const mobileBlock = css.slice(css.indexOf('@media (max-width: 768px)'));
+
+  // DOM 与交互控制
+  assert.match(src, /id="ns-review-prose-view"/, '必须提供独立纯净阅读视图 #ns-review-prose-view，避免手机触碰直接弹出软键盘');
+  assert.match(src, /id="ns-review-context-lead"/, '必须提供「衔接上文」过渡引导区以便全屏预览时校验衔接');
+  assert.match(src, /id="ns-review-edit-toggle-btn"/, '必须提供阅读预览与微调编辑一键切换按钮');
+  assert.match(src, /id="ns-review-expand-btn"/, '必须提供全屏沉浸预览与半屏对比切换按钮');
+  assert.match(src, /id="ns-review-scroll-bottom-btn"/, '必须提供上滑回看时的「回到最新生成」悬浮按钮');
+  assert.match(src, /id="ns-review-abort-btn"/, '必须在审阅底栏提供拇指可及的流式「中止生成」按钮');
+  assert.match(src, /streamUserScrolledUp/, '流式输出期间必须检测用户主动上滑状态，禁止强制把页面拉回底部');
+  assert.match(src, /document\.activeElement\.blur/, '手机端提交续写时必须主动收起软键盘让出预览视野');
+  assert.match(src, /rev\.expanded\s*=\s*isMobileViewport\(\)/, '手机端发起续写时默认展开全屏阅读预览');
+
+  // CSS 移动端布局与排版保障
+  assert.match(mobileBlock, /\.ns-editor-stage\.ns-review-open\s+\.ns-director-dock-wrap[\s\S]*?display\s*:\s*none/, '手机端审阅预览激活时应隐藏底部导演坞让出屏幕空间');
+  assert.match(mobileBlock, /\.ns-review-prose-view/, '手机端纯净阅读视图必须适配正文文学字号与行距');
+  assert.match(mobileBlock, /\.ns-review-footer[\s\S]*?safe-area-inset-bottom/, '手机端审阅底栏必须吸底并适配全面屏安全区');
+  assert.doesNotMatch(mobileBlock, /max-height\s*:\s*28dvh/, '手机端续写预览绝不能再被锁死在 28dvh 的狭小缝隙中');
+});

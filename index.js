@@ -382,36 +382,59 @@ function buildStudioDOM() {
         <section id="ns-review-drawer" class="ns-review-drawer ns-hidden">
           <div class="ns-review-inner">
             <div class="ns-review-header">
-              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <strong id="ns-review-title" style="font-size:13px;">草稿审阅</strong>
-                <div id="ns-review-cand-bar" class="ns-review-cand-bar ns-hidden">
-                  <button id="ns-review-prev-cand-btn" class="ns-text-link" type="button">上一版</button>
-                  <span id="ns-review-cand-indicator" style="font-weight:600;">1 / 1</span>
-                  <button id="ns-review-next-cand-btn" class="ns-text-link" type="button">下一版</button>
-                  <button id="ns-review-compare-cand-btn" class="ns-text-link" type="button">对照他版</button>
-                  <button id="ns-review-del-cand-btn" class="ns-text-link" type="button" style="color:#e58380;">删</button>
+              <div class="ns-review-header-top">
+                <div class="ns-review-title-group">
+                  <span id="ns-review-stream-dot" class="ns-dot ns-dot-pulse ns-hidden"></span>
+                  <strong id="ns-review-title" class="ns-review-title">草稿审阅</strong>
                 </div>
-                <button id="ns-review-diff-toggle-btn" class="ns-text-link ns-hidden" type="button">高亮对照 Diff</button>
+                <div class="ns-review-head-tools">
+                  <button id="ns-review-diff-toggle-btn" class="ns-btn ns-btn-ghost ns-btn-xs ns-hidden" type="button">高亮对照</button>
+                  <button id="ns-review-edit-toggle-btn" class="ns-btn ns-btn-ghost ns-btn-xs" type="button" title="切换纯净阅读预览 / 文本微调编辑">
+                    ${iconSvg('edit', true)}<span>微调</span>
+                  </button>
+                  <button id="ns-review-expand-btn" class="ns-btn ns-btn-ghost ns-btn-xs" type="button" title="切换全屏沉浸预览 / 半屏对比">
+                    ${iconSvg('maximize', true)}<span>全屏</span>
+                  </button>
+                </div>
               </div>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <button id="ns-review-accept-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button">采纳写入</button>
-                <button id="ns-review-retry-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">再来一版</button>
-                <button id="ns-review-discard-btn" class="ns-btn ns-btn-danger ns-btn-sm" type="button">放弃</button>
+              <div id="ns-review-cand-bar" class="ns-review-cand-bar ns-hidden">
+                <button id="ns-review-prev-cand-btn" class="ns-text-link" type="button">上一版</button>
+                <span id="ns-review-cand-indicator" style="font-weight:600;">1 / 1</span>
+                <button id="ns-review-next-cand-btn" class="ns-text-link" type="button">下一版</button>
+                <button id="ns-review-compare-cand-btn" class="ns-text-link" type="button">对照他版</button>
+                <button id="ns-review-del-cand-btn" class="ns-text-link" type="button" style="color:#e58380;">删</button>
               </div>
             </div>
-            <div id="ns-review-columns" class="ns-review-columns">
-              <div id="ns-review-orig-col" class="ns-review-col">
-                <div class="ns-field-label">
-                  <span id="ns-review-orig-label">原文对照</span>
-                  <span id="ns-review-diff-stats" class="ns-diff-stats ns-hidden"></span>
+
+            <div class="ns-review-body-wrap">
+              <div id="ns-review-body-scroll" class="ns-review-body">
+                <div id="ns-review-columns" class="ns-review-columns">
+                  <div id="ns-review-orig-col" class="ns-review-col">
+                    <div class="ns-field-label">
+                      <span id="ns-review-orig-label">原文对照</span>
+                      <span id="ns-review-diff-stats" class="ns-diff-stats ns-hidden"></span>
+                    </div>
+                    <textarea id="ns-review-orig-text" class="ns-textarea" readonly></textarea>
+                    <div id="ns-review-diff-view" class="ns-review-diff-view ns-hidden"></div>
+                  </div>
+                  <div class="ns-review-col ns-review-new-col">
+                    <div id="ns-review-new-label-row" class="ns-field-label"><span id="ns-review-new-label">新生成正文（采纳前可直接微调）</span></div>
+                    <div id="ns-review-context-lead" class="ns-review-context-lead ns-hidden"></div>
+                    <div id="ns-review-prose-view" class="ns-review-prose-view ns-hidden" aria-live="polite"></div>
+                    <textarea id="ns-review-new-text" class="ns-textarea"></textarea>
+                  </div>
                 </div>
-                <textarea id="ns-review-orig-text" class="ns-textarea" readonly></textarea>
-                <div id="ns-review-diff-view" class="ns-review-diff-view ns-hidden"></div>
               </div>
-              <div class="ns-review-col">
-                <div class="ns-field-label"><span id="ns-review-new-label">新生成正文（采纳前可直接微调）</span></div>
-                <textarea id="ns-review-new-text" class="ns-textarea"></textarea>
-              </div>
+              <button id="ns-review-scroll-bottom-btn" class="ns-review-jump-bottom ns-hidden" type="button">
+                ${iconSvg('arrowDown', true)}<span>回到最新生成</span>
+              </button>
+            </div>
+
+            <div class="ns-review-footer">
+              <button id="ns-review-discard-btn" class="ns-btn ns-btn-danger ns-btn-sm" type="button">放弃</button>
+              <button id="ns-review-abort-btn" class="ns-btn ns-btn-danger ns-btn-sm ns-hidden" type="button">中止生成</button>
+              <button id="ns-review-retry-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">再来一版</button>
+              <button id="ns-review-accept-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button">采纳写入</button>
             </div>
           </div>
         </section>
@@ -1384,6 +1407,75 @@ async function runStoryBibleUpdate(chapterId = null, manual = false) {
 
 let streamRafId = null;
 let streamPendingScroll = false;
+let streamUserScrolledUp = false;
+let isProgrammaticReviewScroll = false;
+let lastRenderedProseKey = '';
+let lastRenderedContextLeadKey = '';
+
+function getActiveReviewScrollContainer() {
+  const proseView = document.getElementById('ns-review-prose-view');
+  const bodyScroll = document.getElementById('ns-review-body-scroll');
+  const ta = document.getElementById('ns-review-new-text');
+  if (proseView && !proseView.classList.contains('ns-hidden')) return bodyScroll;
+  if (isMobileViewport() || runtimeState.review.expanded) return bodyScroll;
+  return ta || bodyScroll;
+}
+
+function updateReviewJumpBottomUI() {
+  const btn = document.getElementById('ns-review-scroll-bottom-btn');
+  if (!btn) return;
+  const show = Boolean(runtimeState.review.active && runtimeState.review.isStreaming && streamUserScrolledUp);
+  btn.classList.toggle('ns-hidden', !show);
+}
+
+function scrollReviewToBottom(smooth = false) {
+  const scroller = getActiveReviewScrollContainer();
+  if (!scroller) return;
+  isProgrammaticReviewScroll = true;
+  if (smooth && typeof scroller.scrollTo === 'function') {
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+  } else {
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+  setTimeout(() => {
+    isProgrammaticReviewScroll = false;
+  }, smooth ? 320 : 40);
+}
+
+function handleReviewScrollCheck(el) {
+  if (!el || isProgrammaticReviewScroll || !runtimeState.review.active) return;
+  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const scrolledUp = distFromBottom > 60;
+  if (scrolledUp !== streamUserScrolledUp) {
+    streamUserScrolledUp = scrolledUp;
+    updateReviewJumpBottomUI();
+  }
+}
+
+function buildReviewProseHtml(text, isStreaming, thinkingActive, thinkingChars) {
+  const raw = String(text || '');
+  if (isStreaming && !raw.trim()) {
+    const msg = thinkingActive
+      ? `模型正在构思剧情与人物细节（已思考 ${thinkingChars || 0} 字）…`
+      : '正在连接模型并生成正文，请稍候…';
+    return `<div class="ns-review-thinking-box"><span class="ns-dot ns-dot-pulse"></span><span>${escapeHtml(msg)}</span></div>`;
+  }
+  if (!raw.trim()) {
+    return '<div class="ns-review-empty-hint">暂无预览内容</div>';
+  }
+  const paragraphs = raw
+    .replace(/\r\n/g, '\n')
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (!paragraphs.length) {
+    return '<div class="ns-review-empty-hint">暂无预览内容</div>';
+  }
+  const caret = isStreaming ? '<span class="ns-stream-caret" aria-hidden="true"></span>' : '';
+  return paragraphs
+    .map((p, i) => `<p class="ns-review-para">${escapeHtml(p)}${i === paragraphs.length - 1 ? caret : ''}</p>`)
+    .join('');
+}
 
 function scheduleStreamReviewRender(autoScroll = false) {
   if (autoScroll) streamPendingScroll = true;
@@ -1394,8 +1486,11 @@ function scheduleStreamReviewRender(autoScroll = false) {
     renderReviewDrawerUI();
     if (streamPendingScroll) {
       streamPendingScroll = false;
-      const ta = document.getElementById('ns-review-new-text');
-      if (ta) ta.scrollTop = ta.scrollHeight;
+      if (!streamUserScrolledUp) {
+        scrollReviewToBottom(false);
+      } else {
+        updateReviewJumpBottomUI();
+      }
     }
   });
 }
@@ -1423,7 +1518,9 @@ function syncCurrentReviewTextareaToCandidate() {
 function renderReviewDrawerUI() {
   const rev = runtimeState.review;
   const drawer = document.getElementById('ns-review-drawer');
+  const stageEl = document.querySelector('.ns-editor-stage');
   const titleEl = document.getElementById('ns-review-title');
+  const streamDot = document.getElementById('ns-review-stream-dot');
   const candBar = document.getElementById('ns-review-cand-bar');
   const colsEl = document.getElementById('ns-review-columns');
   const origCol = document.getElementById('ns-review-orig-col');
@@ -1432,14 +1529,28 @@ function renderReviewDrawerUI() {
   const diffToggleBtn = document.getElementById('ns-review-diff-toggle-btn');
   const diffViewEl = document.getElementById('ns-review-diff-view');
   const diffStatsEl = document.getElementById('ns-review-diff-stats');
+  const newLabelRow = document.getElementById('ns-review-new-label-row');
+  const contextLeadEl = document.getElementById('ns-review-context-lead');
+  const proseViewEl = document.getElementById('ns-review-prose-view');
   const newTextEl = document.getElementById('ns-review-new-text');
+  const editToggleBtn = document.getElementById('ns-review-edit-toggle-btn');
+  const expandBtn = document.getElementById('ns-review-expand-btn');
   const acceptBtn = document.getElementById('ns-review-accept-btn');
+  const retryBtn = document.getElementById('ns-review-retry-btn');
+  const abortBtn = document.getElementById('ns-review-abort-btn');
+  const discardBtn = document.getElementById('ns-review-discard-btn');
   if (!drawer || !newTextEl || !titleEl) return;
 
   if (!rev.active) {
     drawer.classList.add('ns-hidden');
+    drawer.classList.remove('ns-review-expanded', 'ns-review-reading-mode');
+    stageEl?.classList.remove('ns-review-open');
+    updateReviewJumpBottomUI();
     return;
   }
+
+  stageEl?.classList.add('ns-review-open');
+  drawer.classList.toggle('ns-review-expanded', Boolean(rev.expanded));
 
   const totalCands = rev.candidates.length;
   const idx = Math.max(0, Math.min(rev.activeCandidateIdx, Math.max(0, totalCands - 1)));
@@ -1447,8 +1558,29 @@ function renderReviewDrawerUI() {
   const activeCand = rev.candidates[idx] || { text: '', regexHits: 0, glossaryFixes: 0 };
   rev.generatedText = activeCand.text;
 
+  // 流式阶段统一使用纯净文学阅读视图；完成后移动端默认保持阅读视图（防点触弹键盘），桌面端可一键切换
+  const useEditTextarea = !rev.isStreaming && Boolean(rev.editMode);
+  drawer.classList.toggle('ns-review-reading-mode', !useEditTextarea);
+
+  if (streamDot) streamDot.classList.toggle('ns-hidden', !rev.isStreaming);
+
+  if (editToggleBtn) {
+    editToggleBtn.classList.toggle('ns-hidden', rev.isStreaming);
+    editToggleBtn.innerHTML = useEditTextarea
+      ? `${iconSvg('eye', true)}<span>预览</span>`
+      : `${iconSvg('edit', true)}<span>微调</span>`;
+    editToggleBtn.classList.toggle('ns-active', useEditTextarea);
+  }
+
+  if (expandBtn) {
+    expandBtn.innerHTML = rev.expanded
+      ? `${iconSvg('minimize', true)}<span>${isMobileViewport() ? '半屏' : '还原'}</span>`
+      : `${iconSvg('maximize', true)}<span>全屏</span>`;
+    expandBtn.classList.toggle('ns-active', Boolean(rev.expanded));
+  }
+
   if (candBar) {
-    candBar.classList.toggle('ns-hidden', totalCands <= 1 && rev.isStreaming);
+    candBar.classList.toggle('ns-hidden', totalCands <= 1);
     const ind = document.getElementById('ns-review-cand-indicator');
     if (ind) ind.textContent = `${idx + 1} / ${Math.max(1, totalCands)}`;
     const prevBtn = document.getElementById('ns-review-prev-cand-btn');
@@ -1468,23 +1600,33 @@ function renderReviewDrawerUI() {
     acceptBtn.disabled = rev.isStreaming || !activeCand.text?.trim();
     acceptBtn.textContent = rev.mode === 'continue' ? '采纳追加正文' : rev.mode === 'insert' ? '插入至光标处' : '替换原选段';
   }
+  if (retryBtn) {
+    retryBtn.classList.toggle('ns-hidden', Boolean(rev.isStreaming));
+  }
+  if (abortBtn) {
+    abortBtn.classList.toggle('ns-hidden', !rev.isStreaming);
+  }
+  if (discardBtn) {
+    discardBtn.disabled = Boolean(rev.isStreaming);
+  }
 
   const rxParts = [];
-  if (activeCand.regexHits > 0) rxParts.push(`正则清洗${activeCand.regexHits}条`);
-  if (activeCand.glossaryFixes > 0) rxParts.push(`词表纠偏${activeCand.glossaryFixes}处`);
-  const suffix = rxParts.length ? ` · ${rxParts.join(' / ')}` : '';
+  if (activeCand.regexHits > 0) rxParts.push(`正则${activeCand.regexHits}`);
+  if (activeCand.glossaryFixes > 0) rxParts.push(`词表${activeCand.glossaryFixes}`);
+  const suffix = rxParts.length ? ` · ${rxParts.join('/')}` : '';
+  const wordCount = countWords(activeCand.text);
 
   if (rev.isStreaming) {
     titleEl.textContent =
       activeCand.thinkingActive && !activeCand.text
-        ? `模型构思中（已思考 ${activeCand.thinkingChars || 0} 字）...`
-        : `流式生成中（已输出 ${countWords(activeCand.text)} 字）...`;
+        ? `构思中 · ${activeCand.thinkingChars || 0} 字`
+        : `续写生成中 · ${wordCount} 字`;
   } else if (rev.mode === 'continue') {
-    titleEl.textContent = `续写预览（${countWords(activeCand.text)} 字${suffix}）`;
+    titleEl.textContent = `续写预览 · ${wordCount} 字${suffix}`;
   } else if (rev.mode === 'insert') {
-    titleEl.textContent = `光标插写预览（${countWords(activeCand.text)} 字${suffix}）`;
+    titleEl.textContent = `光标插写 · ${wordCount} 字${suffix}`;
   } else {
-    titleEl.textContent = `改写对照（${countWords(rev.originalText)} → ${countWords(activeCand.text)} 字${suffix}）`;
+    titleEl.textContent = `改写对照 · ${countWords(rev.originalText)}→${wordCount} 字${suffix}`;
   }
 
   const hasOther = totalCands >= 2;
@@ -1504,7 +1646,7 @@ function renderReviewDrawerUI() {
   const canDiff = showLeft && !rev.isStreaming && Boolean(baseCompareText || activeCand.text);
   if (diffToggleBtn) {
     diffToggleBtn.classList.toggle('ns-hidden', !canDiff);
-    diffToggleBtn.textContent = rev.showInlineDiff ? '切换纯文本' : '高亮对照 Diff';
+    diffToggleBtn.textContent = rev.showInlineDiff ? '纯文本' : 'Diff';
     diffToggleBtn.style.color = rev.showInlineDiff ? 'var(--ns-gold)' : '';
   }
 
@@ -1542,14 +1684,71 @@ function renderReviewDrawerUI() {
     diffStatsEl?.classList.add('ns-hidden');
   }
 
+  // 续写阅读预览时展示简短的「衔接上文」引导，手机全屏预览也能一眼校验过渡是否顺滑
+  if (contextLeadEl) {
+    const showLead = !useEditTextarea && rev.mode === 'continue' && !showLeft;
+    if (showLead) {
+      const book = getCurrentBook();
+      const ch = book.chapters.find((c) => c.id === rev.chapterId) || getActiveChapter(book);
+      const rawTail = (ch?.content || '').trimEnd();
+      if (rawTail) {
+        const snippetLen = 140;
+        const truncated = rawTail.length > snippetLen;
+        const snippet = truncated ? `……${rawTail.slice(-snippetLen).replace(/^\s+/, '')}` : rawTail;
+        const leadKey = `${ch.id}:${rawTail.length}:${snippet.slice(-24)}`;
+        if (leadKey !== lastRenderedContextLeadKey) {
+          lastRenderedContextLeadKey = leadKey;
+          contextLeadEl.innerHTML = `
+            <div class="ns-review-lead-badge">衔接上文</div>
+            <div class="ns-review-lead-text">${escapeHtml(snippet)}</div>
+            <div class="ns-review-lead-divider"><span>新续写正文</span></div>
+          `;
+        }
+        contextLeadEl.classList.remove('ns-hidden');
+      } else {
+        contextLeadEl.classList.add('ns-hidden');
+      }
+    } else {
+      contextLeadEl.classList.add('ns-hidden');
+    }
+  }
+
+  if (newLabelRow) {
+    newLabelRow.classList.toggle('ns-hidden', !useEditTextarea && !showLeft);
+  }
+
+  if (proseViewEl) {
+    proseViewEl.classList.toggle('ns-hidden', useEditTextarea);
+    if (!useEditTextarea) {
+      const proseKey = `${rev.isStreaming ? 1 : 0}|${activeCand.thinkingActive ? 1 : 0}|${activeCand.thinkingChars || 0}|${activeCand.text || ''}`;
+      if (proseKey !== lastRenderedProseKey) {
+        lastRenderedProseKey = proseKey;
+        proseViewEl.innerHTML = buildReviewProseHtml(
+          activeCand.text,
+          rev.isStreaming,
+          activeCand.thinkingActive,
+          activeCand.thinkingChars
+        );
+      }
+    }
+  }
+
+  newTextEl.classList.toggle('ns-hidden', !useEditTextarea);
   newTextEl.readOnly = Boolean(rev.isStreaming);
-  newTextEl.value = activeCand.text || '';
+  const nextVal = activeCand.text || '';
+  if (newTextEl.value !== nextVal) newTextEl.value = nextVal;
+
   drawer.classList.remove('ns-hidden');
+  updateReviewJumpBottomUI();
 }
 
 function beginReviewSession({ mode, chapterId, rangeStart = 0, rangeEnd = 0, insertCursorPos = null, originalText = '', lastInstruction = '', appendCandidate = false }) {
   cancelPendingStreamRender();
   hideFloatRewriteBar();
+  // 手机端提交续写/改写时主动收起软键盘，让出整块屏幕给正文流式预览
+  if (isMobileViewport() && document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
   const rev = runtimeState.review;
   const same = appendCandidate && rev.active && rev.mode === mode && rev.chapterId === chapterId && rev.rangeStart === rangeStart && rev.rangeEnd === rangeEnd && rev.insertCursorPos === insertCursorPos;
   if (same) syncCurrentReviewTextareaToCandidate();
@@ -1557,6 +1756,9 @@ function beginReviewSession({ mode, chapterId, rangeStart = 0, rangeEnd = 0, ins
     rev.candidates = [];
     rev.comparePrevCandidate = false;
     rev.showInlineDiff = mode === 'rewrite';
+    rev.expanded = isMobileViewport();
+    rev.editMode = false;
+    rev.userToggledEditMode = false;
   }
   rev.active = true;
   rev.isStreaming = true;
@@ -1568,10 +1770,15 @@ function beginReviewSession({ mode, chapterId, rangeStart = 0, rangeEnd = 0, ins
   rev.originalText = originalText;
   rev.lastInstruction = lastInstruction;
 
+  streamUserScrolledUp = false;
+  lastRenderedProseKey = '';
+  lastRenderedContextLeadKey = '';
+
   const slot = { text: '', thinkingActive: false, thinkingChars: 0, regexHits: 0, glossaryFixes: 0 };
   rev.candidates.push(slot);
   rev.activeCandidateIdx = rev.candidates.length - 1;
   renderReviewDrawerUI();
+  scrollReviewToBottom(false);
   return slot;
 }
 
@@ -1584,7 +1791,17 @@ function closeReviewDrawer() {
   rev.activeCandidateIdx = 0;
   rev.comparePrevCandidate = false;
   rev.showInlineDiff = false;
-  document.getElementById('ns-review-drawer')?.classList.add('ns-hidden');
+  rev.expanded = false;
+  rev.editMode = false;
+  rev.userToggledEditMode = false;
+  streamUserScrolledUp = false;
+  lastRenderedProseKey = '';
+  lastRenderedContextLeadKey = '';
+  const drawer = document.getElementById('ns-review-drawer');
+  drawer?.classList.add('ns-hidden');
+  drawer?.classList.remove('ns-review-expanded', 'ns-review-reading-mode');
+  document.querySelector('.ns-editor-stage')?.classList.remove('ns-review-open');
+  updateReviewJumpBottomUI();
 }
 
 async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
@@ -1604,6 +1821,7 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
     });
     cancelPendingStreamRender();
     runtimeState.review.isStreaming = false;
+    streamUserScrolledUp = false;
     if (!output) {
       if (runtimeState.review.candidates.length <= 1) closeReviewDrawer();
       else {
@@ -1617,12 +1835,20 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
     slot.thinkingActive = false;
     slot.regexHits = getLastProseRegexReport()?.hitCount || 0;
     slot.glossaryFixes = getLastProseGlossaryReport()?.fixedHits || 0;
+    // 桌面端生成完毕自动切回可直接编辑模式；手机端保持纯净阅读模式，避免点按滑动误弹软键盘
+    if (!isMobileViewport() && !runtimeState.review.userToggledEditMode) {
+      runtimeState.review.editMode = true;
+    }
     renderReviewDrawerUI();
   } catch (err) {
     cancelPendingStreamRender();
     runtimeState.review.isStreaming = false;
+    streamUserScrolledUp = false;
     if (slot && countWords(slot.text) >= 10) {
       slot.thinkingActive = false;
+      if (!isMobileViewport() && !runtimeState.review.userToggledEditMode) {
+        runtimeState.review.editMode = true;
+      }
       renderReviewDrawerUI();
       notify('info', `${err.message || '请求中断'}（已保留流式草稿 ${countWords(slot.text)} 字）`);
     } else {
@@ -2161,6 +2387,10 @@ function bindStudioEvents() {
       if (!document.getElementById('ns-float-rewrite-bar')?.classList.contains('ns-hidden')) {
         return hideFloatRewriteBar();
       }
+      if (runtimeState.review.active && runtimeState.review.expanded && !isMobileViewport()) {
+        runtimeState.review.expanded = false;
+        return renderReviewDrawerUI();
+      }
       if (runtimeState.zenMode) toggleZenMode(false);
     }
   });
@@ -2552,8 +2782,41 @@ function bindStudioEvents() {
   });
   document.getElementById('ns-continue-btn')?.addEventListener('click', () => handleRunContinuation(false));
 
-  // 审阅抽屉按钮
+  // 审阅抽屉按钮与滚动状态监听
   let diffDebounce = null;
+  document.getElementById('ns-review-body-scroll')?.addEventListener('scroll', (e) => {
+    handleReviewScrollCheck(e.currentTarget);
+  });
+  document.getElementById('ns-review-new-text')?.addEventListener('scroll', (e) => {
+    handleReviewScrollCheck(e.currentTarget);
+  });
+  document.getElementById('ns-review-scroll-bottom-btn')?.addEventListener('click', () => {
+    streamUserScrolledUp = false;
+    updateReviewJumpBottomUI();
+    scrollReviewToBottom(true);
+  });
+  document.getElementById('ns-review-edit-toggle-btn')?.addEventListener('click', () => {
+    const rev = runtimeState.review;
+    if (!rev.active || rev.isStreaming) return;
+    if (rev.editMode) syncCurrentReviewTextareaToCandidate();
+    rev.editMode = !rev.editMode;
+    rev.userToggledEditMode = true;
+    renderReviewDrawerUI();
+    if (rev.editMode) {
+      const ta = document.getElementById('ns-review-new-text');
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    }
+  });
+  document.getElementById('ns-review-expand-btn')?.addEventListener('click', () => {
+    const rev = runtimeState.review;
+    if (!rev.active) return;
+    if (rev.editMode) syncCurrentReviewTextareaToCandidate();
+    rev.expanded = !rev.expanded;
+    renderReviewDrawerUI();
+  });
   document.getElementById('ns-review-new-text')?.addEventListener('input', () => {
     syncCurrentReviewTextareaToCandidate();
     if (runtimeState.review.showInlineDiff) {
@@ -2589,6 +2852,11 @@ function bindStudioEvents() {
     rev.candidates.splice(rev.activeCandidateIdx, 1);
     rev.activeCandidateIdx = Math.max(0, Math.min(rev.activeCandidateIdx, rev.candidates.length - 1));
     renderReviewDrawerUI();
+  });
+  document.getElementById('ns-review-abort-btn')?.addEventListener('click', () => {
+    if (abortActiveRoutedRequest()) {
+      notify('info', '已中止生成');
+    }
   });
   document.getElementById('ns-review-accept-btn')?.addEventListener('click', handleAcceptReview);
   document.getElementById('ns-review-discard-btn')?.addEventListener('click', closeReviewDrawer);
