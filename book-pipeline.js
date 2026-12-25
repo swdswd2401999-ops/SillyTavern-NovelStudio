@@ -194,6 +194,27 @@ export function buildChapterIngestRequest(book, chapter, options = {}) {
   };
 }
 
+function coerceTextField(val, joiner = '\n') {
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          return String(item.scene || item.text || item.content || item.summary || item.detail || item.title || '').trim();
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join(joiner)
+      .trim();
+  }
+  if (val && typeof val === 'object') {
+    return String(val.text || val.content || val.summary || '').trim();
+  }
+  return '';
+}
+
 export function parseChapterIngestResult(rawText) {
   const parsed = parseRobustLLMJson(rawText, 'object');
   if (!parsed || typeof parsed !== 'object') {
@@ -242,8 +263,8 @@ export function parseChapterIngestResult(rawText) {
     : [];
 
   return {
-    summary: typeof parsed.summary === 'string' ? parsed.summary.trim() : '',
-    outline: typeof parsed.outline === 'string' ? parsed.outline.trim() : '',
+    summary: coerceTextField(parsed.summary, '\n'),
+    outline: coerceTextField(parsed.outline, '\n'),
     characters,
     threads,
     worldEntries,
@@ -549,7 +570,7 @@ export function parseArcPlanResult(rawText) {
   return arr
     .map((item, idx) => ({
       title: String(item?.title || `后续新章 ${idx + 1}`).trim(),
-      outline: String(item?.outline || item?.summary || '').trim(),
+      outline: coerceTextField(item?.outline ?? item?.summary ?? '', '\n'),
     }))
     .filter((item) => item.title && item.outline);
 }

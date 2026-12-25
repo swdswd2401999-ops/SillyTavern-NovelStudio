@@ -997,6 +997,9 @@ export async function renderShelfAndSnapshots() {
   });
   booksListEl.querySelectorAll('.ns-shelf-del-book').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (runtimeState.isGenerating || runtimeState.ingest.running) {
+        return notify('warning', '请先停止或等待当前生成/拆书任务完成后再删除书籍');
+      }
       const targetId = btn.dataset.bid;
       const targetBook = books.find((x) => x.bookId === targetId);
       if (!targetBook || !globalThis.confirm(`确定删除《${targetBook.bookTitle}》及其全部快照吗？`)) return;
@@ -1018,6 +1021,9 @@ export async function renderShelfAndSnapshots() {
 
   snapsListEl.querySelectorAll('.ns-snap-restore-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (runtimeState.isGenerating || runtimeState.ingest.running) {
+        return notify('warning', '请先停止当前生成/拆书任务后再恢复历史快照');
+      }
       const snap = await dbGetSnapshot(btn.dataset.sid);
       if (!snap?.payload) return;
       if (!globalThis.confirm(`确定恢复《${current.bookTitle}》至【${formatTime(snap.createdAt)} · ${snap.reason}】吗？`)) return;
@@ -1421,6 +1427,7 @@ export async function handleRunWIExtraction() {
 }
 
 async function handleSyncCandidatesToWorldInfo() {
+  if (runtimeState.isGenerating || runtimeState.ingest.running) return;
   const selected = runtimeState.wiCandidates.filter((c) => c.checked && c.content.trim());
   if (!selected.length) return;
 
@@ -2329,17 +2336,15 @@ function renderIngestProgressUI() {
   }
 }
 
-function renderIngestPoolList() {
-  const book = getCurrentBook();
-  book.ingestPool = normalizeIngestPool(book.ingestPool, uid);
-  const pool = book.ingestPool;
+let ingestPoolShowAll = false;
+let plannerTimelineShowAll = false;
 
+function updateIngestPoolHeaderOnly(book = getCurrentBook()) {
+  const pool = Array.isArray(book?.ingestPool) ? book.ingestPool : [];
+  const checkedCount = pool.filter((e) => e.checked).length;
   const titleEl = document.getElementById('ns-ing-pool-title');
-  const listEl = document.getElementById('ns-ing-pool-list');
   const syncBtn = document.getElementById('ns-ing-sync-wi-btn');
   const polishBtn = document.getElementById('ns-ing-polish-wi-btn');
-
-  const checkedCount = pool.filter((e) => e.checked).length;
   if (titleEl) titleEl.textContent = `全书聚合世界书候选池（共 ${pool.length} 条 · 已勾选 ${checkedCount} 条）`;
   if (syncBtn) {
     syncBtn.disabled = checkedCount === 0 || runtimeState.isGenerating || runtimeState.ingest.running;
@@ -2348,16 +2353,31 @@ function renderIngestPoolList() {
   if (polishBtn) {
     polishBtn.disabled = pool.length < 2 || runtimeState.isGenerating || runtimeState.ingest.running;
   }
+}
+
+function renderIngestPoolList() {
+  const book = getCurrentBook();
+  book.ingestPool = normalizeIngestPool(book.ingestPool, uid);
+  const pool = book.ingestPool;
+  updateIngestPoolHeaderOnly(book);
+
+  const listEl = document.getElementById('ns-ing-pool-list');
   if (!listEl) return;
 
   if (!pool.length) {
+    ingestPoolShowAll = false;
     listEl.innerHTML = '<div class="ns-empty-box">尚无聚合世界书条目。勾选上方「全书世界书」并点击「开始全书拆书」，各章提取的设定将在此自动合并去重。</div>';
     return;
   }
 
-  listEl.innerHTML = pool
-    .map(
-      (item, idx) => `
+  const MAX_INITIAL = 40;
+  const visibleItems = ingestPoolShowAll || pool.length <= MAX_INITIAL ? pool : pool.slice(0, MAX_INITIAL);
+  const hiddenCount = pool.length - visibleItems.length;
+
+  listEl.innerHTML =
+    visibleItems
+      .map(
+        (item, idx) => `
       <div class="ns-card" data-pidx="${idx}">
         <div class="ns-row-between" style="flex-wrap:wrap; gap:6px;">
           <label class="ns-inline-check" style="font-weight:600; font-size:12.5px;">
@@ -2387,14 +2407,21 @@ function renderIngestPoolList() {
         <textarea class="ns-textarea ns-ing-pool-content" rows="2" data-pidx="${idx}">${escapeHtml(item.content)}</textarea>
       </div>
     `
-    )
-    .join('');
+      )
+      .join('') +
+    (hiddenCount > 0
+      ? `<button type="button" class="ns-btn ns-btn-subtle ns-btn-sm ns-ing-pool-show-more" style="align-self:center;">展开其余 ${hiddenCount} 条世界书候选（全部共 ${pool.length} 条均会写入）</button>`
+      : '');
 
+  listEl.querySelector('.ns-ing-pool-show-more')?.addEventListener('click', () => {
+    ingestPoolShowAll = true;
+    renderIngestPoolList();
+  });
   listEl.querySelectorAll('.ns-ing-pool-cb').forEach((el) =>
     el.addEventListener('change', () => {
       book.ingestPool[Number(el.dataset.pidx)].checked = el.checked;
       saveCurrentBookDebounced();
-      renderIngestPoolList();
+      updateIngestPoolHeaderOnly(book);
     })
   );
   listEl.querySelectorAll('.ns-ing-pool-del').forEach((el) =>
@@ -2584,8 +2611,9 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
           st.logs.push({ type: 'error', text: `✕ ${ch.title} 失败：${err?.message || '请求异常'}` });
         }
 
+        // 拆书循环中仅刷新轻量计数器，避免每章重建 1000+ DOM 节点卡顿手机；停/完后在 finally 一次性渲染完整列表
         renderIngestProgressUI();
-        renderIngestPoolList();
+        updateIngestPoolHeaderOnly(book);
 
         // 章节间温和节流 500ms，减少中转站 RPM 限流与 502 概率
         if (i < targets.length - 1 && !st.paused && !st.cancelRequested) {
@@ -2688,6 +2716,7 @@ async function handlePolishIngestPool() {
 }
 
 async function handleSyncIngestPoolToWorldInfo() {
+  if (runtimeState.isGenerating || runtimeState.ingest.running) return;
   const book = getCurrentBook();
   const selected = (book.ingestPool || []).filter((e) => e.checked && e.name?.trim() && e.content?.trim());
   if (!selected.length) return notify('warning', '请至少勾选一条聚合世界书设定');
@@ -2841,9 +2870,20 @@ export function renderPlannerDrawer() {
 
   const tlEl = document.getElementById('ns-plan-timeline-list');
   if (tlEl) {
-    tlEl.innerHTML = book.chapters
-      .map(
-        (ch, idx) => `
+    const MAX_TL = 40;
+    const activeIdx = Math.max(0, book.chapters.findIndex((c) => c.id === activeCh.id));
+    let displaySlice = book.chapters.map((ch, idx) => ({ ch, idx }));
+    let hiddenCount = 0;
+    if (!plannerTimelineShowAll && displaySlice.length > MAX_TL) {
+      const start = Math.max(0, Math.min(displaySlice.length - MAX_TL, activeIdx - 10));
+      displaySlice = displaySlice.slice(start, start + MAX_TL);
+      hiddenCount = book.chapters.length - displaySlice.length;
+    }
+
+    tlEl.innerHTML =
+      displaySlice
+        .map(
+          ({ ch, idx }) => `
         <div class="ns-card ${ch.id === activeCh.id ? 'ns-card-highlight' : ''}">
           <div class="ns-row-between" style="gap:6px; flex-wrap:wrap;">
             <strong style="font-size:12.5px;">#${idx + 1} ${escapeHtml(ch.title)} <span style="font-weight:400; color:var(--ns-text-muted);">(${getChapterWordsFast(ch).toLocaleString('zh-CN')}字)</span></strong>
@@ -2856,8 +2896,16 @@ export function renderPlannerDrawer() {
           ${ch.summary?.trim() ? `<div style="font-size:11.5px; color:var(--ns-text-muted); line-height:1.5;"><b>摘要：</b>${escapeHtml(ch.summary)}</div>` : ''}
         </div>
       `
-      )
-      .join('');
+        )
+        .join('') +
+      (hiddenCount > 0
+        ? `<button type="button" class="ns-btn ns-btn-subtle ns-btn-sm ns-tl-show-all" style="align-self:center;">显示全部 ${book.chapters.length} 章时间轴（当前聚焦附近 ${displaySlice.length} 章以防长篇卡顿）</button>`
+        : '');
+
+    tlEl.querySelector('.ns-tl-show-all')?.addEventListener('click', () => {
+      plannerTimelineShowAll = true;
+      renderPlannerDrawer();
+    });
 
     tlEl.querySelectorAll('.ns-tl-outline-inp').forEach((ta) =>
       ta.addEventListener('input', () => {
@@ -2990,6 +3038,9 @@ async function handleApplyPlannedChapters() {
 }
 
 async function handleCreateWhatIfFork(alsoPlanNext = false) {
+  if (runtimeState.isGenerating || runtimeState.ingest.running) {
+    return notify('warning', '请先等待或停止当前生成/拆书任务');
+  }
   const sourceBook = getCurrentBook();
   const chapterId = document.getElementById('ns-fork-chapter-select')?.value || getActiveChapter(sourceBook).id;
   const newTitle = (document.getElementById('ns-fork-title-input')?.value || '').trim();
@@ -3066,6 +3117,7 @@ export function bindDrawerModalEvents() {
     updateTopNavStatusIndicators(book);
   });
   document.getElementById('ns-ing-create-book-btn')?.addEventListener('click', async () => {
+    if (runtimeState.isGenerating || runtimeState.ingest.running) return;
     const book = getCurrentBook();
     const suggested = `${book.bookTitle || '小说'}世界书`.replace(/[\\/:*?"<>|]/g, '_');
     const name = globalThis.prompt('输入要新建并绑定的世界书名称：', suggested);
@@ -3268,6 +3320,7 @@ export function bindDrawerModalEvents() {
     await refreshWITargetBookSelector();
   });
   document.getElementById('ns-wi-create-book-btn')?.addEventListener('click', async () => {
+    if (runtimeState.isGenerating || runtimeState.ingest.running) return;
     const inp = document.getElementById('ns-wi-new-book-input');
     const book = getCurrentBook();
     const safeName = ((inp?.value || '').trim() || `${book.bookTitle || '小说'}设定集`).replace(/[\\/:*?"<>|]/g, '_');

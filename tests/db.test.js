@@ -292,3 +292,60 @@ test('summarizeBookMeta 绝不因过期的 book._cachedTotalWords 返回错误 0
   const meta = summarizeBookMeta(importedBook);
   assert.equal(meta.totalWords, prose.length, 'summarizeBookMeta 应以章节级字数汇总为准，绝不返回过期 0 字');
 });
+
+test('IndexedDB 触发 onblocked 或事务触发 onabort 时绝不永久挂起，能安全回退并正常返回', async () => {
+  __resetDbForTest();
+  const origIDB = globalThis.indexedDB;
+  try {
+    // 1. 模拟多标签页占用导致 indexedDB.open 触发 onblocked
+    globalThis.indexedDB = {
+      open() {
+        const req = { onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onblocked?.(new Event('blocked')));
+        return req;
+      },
+    };
+    const db = await Promise.race([
+      openNovelDB({ timeoutMs: 50 }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('openNovelDB 因 onblocked 永久挂起！')), 400)),
+    ]);
+    assert.equal(db, null, 'onblocked 无法打开时应安全降级回退内存模式，绝不永久死等');
+
+    // 2. 模拟事务触发 onabort（如配额满或手机浏览器后台中止事务）
+    __resetDbForTest();
+    globalThis.indexedDB = {
+      open() {
+        const fakeDb = {
+          objectStoreNames: { contains: () => true },
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({ put: () => {} }),
+            };
+            queueMicrotask(() => tx.onabort?.(new Event('abort')));
+            return tx;
+          },
+        };
+        const req = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    };
+    const savedOk = await Promise.race([
+      dbSaveBook({
+        bookId: 'b_abort_1',
+        bookTitle: '中止事务测试',
+        volumes: [{ id: 'v1', title: '一卷' }],
+        chapters: [{ id: 'c1', volumeId: 'v1', title: '一章', content: '正文' }],
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('dbSaveBook 因 tx.onabort 永久挂起！')), 400)),
+    ]);
+    assert.equal(savedOk, false, 'tx.onabort 必须立即结束 Promise 并返回 false，不可永久悬挂');
+  } finally {
+    globalThis.indexedDB = origIDB;
+    __resetDbForTest();
+  }
+});
+

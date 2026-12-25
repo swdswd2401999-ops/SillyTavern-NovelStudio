@@ -26,6 +26,9 @@ test('style.css 包含完整移动端视口(100dvh/安全区/防穿透/防iOS自
   assert.match(mobileBlock, /\.ns-director-bar/, '手机端底部导演坞必须适配为不挤压输入框的双行/网格布局');
   assert.match(mobileBlock, /\.ns-float-rewrite-bar/, '手机端划词改写条必须避开系统原生复制弹窗（固定吸附于底部操作区上方）');
   assert.match(mobileBlock, /#ns-quick-launch-btn/, '手机端悬浮入口按钮必须避开酒馆移动端顶部导航栏');
+  assert.match(mobileBlock, /\.ns-book-select-bare[\s\S]*?width\s*:\s*0/, '手机端书名 select 必须设 width:0 防止长书名把顶栏右侧关闭按钮撑出屏幕');
+  assert.match(mobileBlock, /#ns-next-beat[\s\S]*?width\s*:\s*100%/, '手机端底部导演输入框必须设 width:100% 与 min-width:0 防止网格横向溢出');
+  assert.match(mobileBlock, /\.ns-editor-stage[\s\S]*?overflow-x\s*:\s*hidden/, '手机端主编辑舞台必须锁死 overflow-x:hidden 防止水平撑破');
 });
 
 test('index.js 实现移动端侧栏互斥收起、遮罩点外关闭、visualViewport 键盘适配与触屏选词监听', () => {

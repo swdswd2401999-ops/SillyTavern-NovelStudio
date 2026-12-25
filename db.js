@@ -34,13 +34,29 @@ export function __resetDbForTest() {
   memoryFallbackAssets.clear();
 }
 
-export function openNovelDB() {
+export function openNovelDB(options = {}) {
   if (dbPromise) return dbPromise;
   if (!globalThis.indexedDB) {
     return Promise.resolve(null);
   }
 
+  const timeoutMs = Math.max(30, Number(options?.timeoutMs) || 6000);
   dbPromise = new Promise((resolve) => {
+    let settled = false;
+    let timerId = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (timerId !== null) clearTimeout(timerId);
+      if (!val) dbPromise = null;
+      resolve(val);
+    };
+
+    timerId = setTimeout(() => {
+      console.warn('[NovelStudio] IndexedDB 打开超时，已降级回退至内存存储防止卡死');
+      finish(null);
+    }, timeoutMs);
+
     try {
       const req = globalThis.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = (e) => {
@@ -62,14 +78,34 @@ export function openNovelDB() {
           db.createObjectStore(STORE_ASSETS, { keyPath: 'key' });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => {
+        console.warn('[NovelStudio] IndexedDB 被其他标签页占用 (onblocked)，已降级回退防止永久卡死');
+        finish(null);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        if (db && typeof db === 'object') {
+          db.onversionchange = () => {
+            try {
+              db.close?.();
+            } catch {
+              // ignore
+            }
+            dbPromise = null;
+          };
+          db.onclose = () => {
+            dbPromise = null;
+          };
+        }
+        finish(db);
+      };
       req.onerror = (err) => {
         console.warn('[NovelStudio] IndexedDB 打开失败，已切换至内存与扩展配置回退存储:', err);
-        resolve(null);
+        finish(null);
       };
     } catch (err) {
       console.warn('[NovelStudio] IndexedDB 不可用:', err);
-      resolve(null);
+      finish(null);
     }
   });
   return dbPromise;
@@ -198,7 +234,16 @@ async function hydrateSnapshotRecord(snapRecord, db) {
   const missingHashes = neededHashes.filter((h) => !chunkMap.has(h));
   if (db && missingHashes.length > 0 && db.objectStoreNames.contains(STORE_CHUNKS)) {
     await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (!settled) {
+          settled = true;
+          resolve(v);
+        }
+      };
       const tx = db.transaction(STORE_CHUNKS, 'readonly');
+      tx.onabort = () => done(false);
+      tx.onerror = () => done(false);
       const store = tx.objectStore(STORE_CHUNKS);
       let pending = missingHashes.length;
       for (const h of missingHashes) {
@@ -207,10 +252,10 @@ async function hydrateSnapshotRecord(snapRecord, db) {
           if (req.result && typeof req.result.text === 'string') {
             chunkMap.set(h, req.result.text);
           }
-          if (--pending === 0) resolve(true);
+          if (--pending === 0) done(true);
         };
         req.onerror = () => {
-          if (--pending === 0) resolve(false);
+          if (--pending === 0) done(false);
         };
       }
     });
@@ -265,6 +310,7 @@ async function gcOrphanChunks(db) {
 
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
   }
 
@@ -354,6 +400,8 @@ export async function dbListBookMetas() {
   if (db.objectStoreNames.contains(STORE_BOOK_META)) {
     const existingMetas = await new Promise((resolve) => {
       const tx = db.transaction(STORE_BOOK_META, 'readonly');
+      tx.onabort = () => resolve([]);
+      tx.onerror = () => resolve([]);
       const req = tx.objectStore(STORE_BOOK_META).getAll();
       req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
       req.onerror = () => resolve([]);
@@ -374,6 +422,7 @@ export async function dbListBookMetas() {
       for (const m of metas) store.put(m);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
     metas.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     return metas;
@@ -391,6 +440,8 @@ export async function dbGetAllBooks() {
 
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_BOOKS, 'readonly');
+    tx.onabort = () => resolve([]);
+    tx.onerror = () => resolve([]);
     const store = tx.objectStore(STORE_BOOKS);
     const req = store.getAll();
     req.onsuccess = () => {
@@ -411,6 +462,8 @@ export async function dbGetBook(bookId) {
 
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_BOOKS, 'readonly');
+    tx.onabort = () => resolve(null);
+    tx.onerror = () => resolve(null);
     const req = tx.objectStore(STORE_BOOKS).get(bookId);
     req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => resolve(null);
@@ -448,6 +501,10 @@ export async function dbSaveBook(book) {
       console.warn('[NovelStudio] dbSaveBook 写入异常:', err);
       resolve(false);
     };
+    tx.onabort = (err) => {
+      console.warn('[NovelStudio] dbSaveBook 事务中止 (可能空间不足或后台挂起):', err);
+      resolve(false);
+    };
   });
 }
 
@@ -482,6 +539,7 @@ export async function dbDeleteBook(bookId) {
     }
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
   });
   await gcOrphanChunks(db);
   return ok;
@@ -498,6 +556,8 @@ export async function dbListSnapshots(bookId) {
 
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readonly');
+    tx.onabort = () => resolve([]);
+    tx.onerror = () => resolve([]);
     const idx = tx.objectStore(STORE_SNAPSHOTS).index('by_book');
     const req = idx.getAll(bookId);
     req.onsuccess = () => {
@@ -519,6 +579,8 @@ export async function dbGetSnapshot(snapshotId) {
 
   const rawRecord = await new Promise((resolve) => {
     const tx = db.transaction(STORE_SNAPSHOTS, 'readonly');
+    tx.onabort = () => resolve(null);
+    tx.onerror = () => resolve(null);
     const req = tx.objectStore(STORE_SNAPSHOTS).get(snapshotId);
     req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => resolve(null);
@@ -540,6 +602,7 @@ export async function dbDeleteSnapshot(snapshotId, skipGc = false) {
     tx.objectStore(STORE_SNAPSHOTS).delete(snapshotId);
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
   });
   if (!skipGc) await gcOrphanChunks(db);
   return ok;
@@ -584,6 +647,7 @@ export async function dbCreateSnapshot(book, reason = '自动定时快照', maxP
       tx.objectStore(STORE_SNAPSHOTS).put(snapshot);
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
     });
   }
 
@@ -616,6 +680,7 @@ export async function dbSaveAsset(key, value) {
     tx.objectStore(STORE_ASSETS).put(record);
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
   });
 }
 
@@ -629,6 +694,8 @@ export async function dbGetAsset(key) {
 
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_ASSETS, 'readonly');
+    tx.onabort = () => resolve(null);
+    tx.onerror = () => resolve(null);
     const req = tx.objectStore(STORE_ASSETS).get(strKey);
     req.onsuccess = () => resolve(req.result ? req.result.value : null);
     req.onerror = () => resolve(null);
@@ -649,5 +716,6 @@ export async function dbDeleteAsset(key) {
     tx.objectStore(STORE_ASSETS).delete(strKey);
     tx.oncomplete = () => resolve(true);
     tx.onerror = () => resolve(false);
+    tx.onabort = () => resolve(false);
   });
 }

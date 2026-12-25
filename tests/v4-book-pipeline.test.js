@@ -15,7 +15,7 @@ import {
 
 import { createDefaultBook, createEmptyChapter, createEmptyVolume, normalizeBookStructure } from '../state.js';
 import { buildContinuationRequest } from '../prompt-builder.js';
-import { buildFinalMessagesAndRawPayload, executeRoutedLLMRequest } from '../llm-router.js';
+import { buildFinalMessagesAndRawPayload, executeRoutedLLMRequest, abortActiveRoutedRequest } from '../llm-router.js';
 
 function makeFixtureBook() {
   const book = createDefaultBook('剑来同人测试卷', '剑来世界书');
@@ -401,6 +401,81 @@ test('拆书摘要支持精简 / 详尽(默认 400~650字) / 超详(700~1100字)
   const reqRich = buildChapterIngestRequest(book, ch2, { summaryDetailLevel: 'rich' });
   assert.match(reqRich.prompt, /700~1100字/);
 });
+
+test('parseChapterIngestResult 兼容大模型返回数组/对象形态的 outline 与 summary，绝不静默丢空', () => {
+  const arrayOutlineJson = JSON.stringify({
+    summary: ['第一段摘要：主角上山猎野味。', '第二段摘要：途中救下受伤少女。'],
+    outline: [
+      '1. 清晨携短弓进山设陷阱',
+      '2. 山谷遭遇受伤蛮女并击退恶狼',
+      { scene: '3. 将其带回木屋敷药并得知追兵来历' },
+    ],
+    characters: [],
+    threads: [],
+    worldEntries: [],
+  });
+  const parsed = parseChapterIngestResult(arrayOutlineJson);
+  assert.match(parsed.summary, /受伤少女/);
+  assert.match(parsed.outline, /1\. 清晨携短弓进山设陷阱/);
+  assert.match(parsed.outline, /3\. 将其带回木屋敷药并得知追兵来历/);
+});
+
+test('流式通道中途断流假死时触发空闲超时保护，且 generateRaw 退避重试等待期间可被立即中止', async () => {
+  // 1. 模拟 SSE 流吐出一段后永久挂死
+  const mockStalledCtx = {
+    mainApi: 'openai',
+    ChatCompletionService: {
+      async processRequest() {
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { choices: [{ delta: { content: '前半段正文' } }] };
+            await new Promise(() => {}); // 永久断流假死
+          },
+        };
+      },
+    },
+  };
+
+  await assert.rejects(
+    executeRoutedLLMRequest({
+      ctx: mockStalledCtx,
+      settings: { enableStreaming: true, stripThinkTags: true },
+      taskType: 'continue',
+      systemPrompt: '系统',
+      prompt: '续写',
+      onStreamChunk: () => {},
+      streamIdleTimeoutMs: 50,
+      retryBaseDelayMs: 5,
+    }),
+    /超时|断流|timeout/i,
+    '流式响应半路假死必须在空闲超时后抛出错误而非永久挂起'
+  );
+
+  // 2. 模拟 generateRaw 遇 502 进入长退避睡眠，期间点击中止必须立刻结束
+  let rawCalls = 0;
+  const mockRawCtx = {
+    stopGeneration() {},
+    async generateRaw() {
+      rawCalls++;
+      throw new Error('Got response status 502');
+    },
+  };
+
+  const t0 = Date.now();
+  const reqPromise = executeRoutedLLMRequest({
+    ctx: mockRawCtx,
+    settings: { enableStreaming: false },
+    taskType: 'ingest',
+    systemPrompt: '系统',
+    prompt: '拆书',
+    retryBaseDelayMs: 3000,
+  });
+  setTimeout(() => abortActiveRoutedRequest(), 40);
+  await assert.rejects(reqPromise, /中止/);
+  assert.ok(Date.now() - t0 < 800, 'generateRaw 退避重试等待期间点击中止应立即响应，绝不等满 3 秒');
+  assert.equal(rawCalls, 1);
+});
+
 
 
 

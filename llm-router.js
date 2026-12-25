@@ -292,10 +292,47 @@ export function buildFinalMessagesAndRawPayload({
   };
 }
 
+async function nextChunkWithIdleTimeout(iterator, idleTimeoutMs, signal) {
+  const limit = Math.max(20, Number(idleTimeoutMs) || 90000);
+  let timerId = null;
+  let onAbort = null;
+  try {
+    return await new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const abortErr = new Error('AbortError');
+        abortErr.name = 'AbortError';
+        return reject(abortErr);
+      }
+      timerId = setTimeout(() => {
+        const err = new Error(`流式响应空闲超时（超过 ${Math.round(limit / 1000)} 秒未收到新数据，可能已断流）`);
+        err.name = 'StreamIdleTimeoutError';
+        reject(err);
+      }, limit);
+      if (signal && typeof signal.addEventListener === 'function') {
+        onAbort = () => {
+          const abortErr = new Error('AbortError');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      Promise.resolve(iterator.next()).then(resolve, reject);
+    });
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (onAbort && signal && typeof signal.removeEventListener === 'function') {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 /**
- * 消费 ConnectionManagerRequestService 流式响应（兼容酒馆原生累积式 { text, reasoning, swipes } 与增量式 delta / 字符串块）
+ * 消费 ConnectionManagerRequestService 流式响应（兼容酒馆原生累积式 { text, reasoning, swipes } 与增量式 delta / 字符串块，并附带空闲断流超时保护）
  */
-async function consumeCMStreamResult(streamCandidate, { stripThink, rawPrefill, onStreamChunk, signal }) {
+async function consumeCMStreamResult(
+  streamCandidate,
+  { stripThink, rawPrefill, onStreamChunk, signal, idleTimeoutMs = 90000 }
+) {
   const iterable = typeof streamCandidate === 'function' ? await streamCandidate() : streamCandidate;
   if (!iterable || typeof iterable[Symbol.asyncIterator] !== 'function') {
     return null;
@@ -303,57 +340,71 @@ async function consumeCMStreamResult(streamCandidate, { stripThink, rawPrefill, 
 
   let accumulatedText = '';
   let accumulatedReasoning = '';
+  const iterator = iterable[Symbol.asyncIterator]();
 
-  for await (const chunk of iterable) {
-    if (signal?.aborted) {
-      const abortErr = new Error('AbortError');
-      abortErr.name = 'AbortError';
-      throw abortErr;
-    }
+  try {
+    while (true) {
+      const step = await nextChunkWithIdleTimeout(iterator, idleTimeoutMs, signal);
+      if (step?.done) break;
+      const chunk = step?.value;
 
-    if (chunk === null || chunk === undefined) continue;
-
-    if (typeof chunk === 'string') {
-      if (accumulatedText && chunk.length >= accumulatedText.length && chunk.startsWith(accumulatedText)) {
-        accumulatedText = chunk;
-      } else {
-        accumulatedText += chunk;
+      if (signal?.aborted) {
+        const abortErr = new Error('AbortError');
+        abortErr.name = 'AbortError';
+        throw abortErr;
       }
-    } else if (typeof chunk === 'object') {
-      // 1. OpenAI SSE delta 格式
-      const deltaContent = chunk.choices?.[0]?.delta?.content;
-      const deltaReasoning =
-        chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
-      if (typeof deltaContent === 'string' || typeof deltaReasoning === 'string') {
-        if (typeof deltaReasoning === 'string') accumulatedReasoning += deltaReasoning;
-        if (typeof deltaContent === 'string') accumulatedText += deltaContent;
-      } else if ('swipes' in chunk || 'reasoning' in chunk || 'state' in chunk) {
-        // 2. SillyTavern 原生 StreamResponse 累积快照格式 ({ text, reasoning, swipes, state })
-        if (typeof chunk.text === 'string') accumulatedText = chunk.text;
-        if (typeof chunk.reasoning === 'string') accumulatedReasoning = chunk.reasoning;
-      } else {
-        // 3. 通用对象块（自动识别累积或增量）
-        const piece = chunk.text ?? chunk.content ?? chunk.response ?? '';
-        if (typeof piece === 'string' && piece) {
-          if (accumulatedText && piece.length >= accumulatedText.length && piece.startsWith(accumulatedText)) {
-            accumulatedText = piece;
-          } else {
-            accumulatedText += piece;
+
+      if (chunk === null || chunk === undefined) continue;
+
+      if (typeof chunk === 'string') {
+        if (accumulatedText && chunk.length >= accumulatedText.length && chunk.startsWith(accumulatedText)) {
+          accumulatedText = chunk;
+        } else {
+          accumulatedText += chunk;
+        }
+      } else if (typeof chunk === 'object') {
+        // 1. OpenAI SSE delta 格式
+        const deltaContent = chunk.choices?.[0]?.delta?.content;
+        const deltaReasoning =
+          chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
+        if (typeof deltaContent === 'string' || typeof deltaReasoning === 'string') {
+          if (typeof deltaReasoning === 'string') accumulatedReasoning += deltaReasoning;
+          if (typeof deltaContent === 'string') accumulatedText += deltaContent;
+        } else if ('swipes' in chunk || 'reasoning' in chunk || 'state' in chunk) {
+          // 2. SillyTavern 原生 StreamResponse 累积快照格式 ({ text, reasoning, swipes, state })
+          if (typeof chunk.text === 'string') accumulatedText = chunk.text;
+          if (typeof chunk.reasoning === 'string') accumulatedReasoning = chunk.reasoning;
+        } else {
+          // 3. 通用对象块（自动识别累积或增量）
+          const piece = chunk.text ?? chunk.content ?? chunk.response ?? '';
+          if (typeof piece === 'string' && piece) {
+            if (accumulatedText && piece.length >= accumulatedText.length && piece.startsWith(accumulatedText)) {
+              accumulatedText = piece;
+            } else {
+              accumulatedText += piece;
+            }
           }
         }
       }
-    }
 
-    if (typeof onStreamChunk === 'function') {
-      const combinedForPreview = accumulatedReasoning
-        ? `<thinking>${accumulatedReasoning}</thinking>\n${accumulatedText}`
-        : accumulatedText;
-      const previewState = formatStreamingPreview(combinedForPreview, stripThink, rawPrefill);
-      onStreamChunk({
-        rawText: accumulatedText,
-        ...previewState,
-      });
+      if (typeof onStreamChunk === 'function') {
+        const combinedForPreview = accumulatedReasoning
+          ? `<thinking>${accumulatedReasoning}</thinking>\n${accumulatedText}`
+          : accumulatedText;
+        const previewState = formatStreamingPreview(combinedForPreview, stripThink, rawPrefill);
+        onStreamChunk({
+          rawText: accumulatedText,
+          ...previewState,
+        });
+      }
     }
+  } catch (err) {
+    try {
+      iterator.return?.().catch?.(() => {});
+    } catch {
+      // ignore
+    }
+    throw err;
   }
 
   return accumulatedText;
@@ -459,6 +510,7 @@ export async function executeRoutedLLMRequest({
   skipRegexPostProcess = false,
   maxTokensOverride = null,
   retryBaseDelayMs = 1500,
+  streamIdleTimeoutMs = 90000,
   onStreamChunk = null,
   onFallbackWarn = null,
   onAbortableChange = null,
@@ -559,6 +611,7 @@ export async function executeRoutedLLMRequest({
               rawPrefill: attemptPrefill,
               onStreamChunk,
               signal: activeAbortController.signal,
+              idleTimeoutMs: streamIdleTimeoutMs,
             });
             if (consumed !== null) {
               return finalizeOutput(consumed);
@@ -571,6 +624,7 @@ export async function executeRoutedLLMRequest({
             if (
               activeAbortController?.signal?.aborted ||
               streamErr?.name === 'AbortError' ||
+              streamErr?.name === 'StreamIdleTimeoutError' ||
               String(streamErr?.message || '').toLowerCase().includes('abort')
             ) {
               throw streamErr;
@@ -701,6 +755,7 @@ export async function executeRoutedLLMRequest({
             rawPrefill: attemptPrefill,
             onStreamChunk,
             signal: activeAbortController.signal,
+            idleTimeoutMs: streamIdleTimeoutMs,
           });
           if (consumed !== null) {
             return finalizeOutput(consumed);
@@ -716,6 +771,9 @@ export async function executeRoutedLLMRequest({
             String(ccsStreamErr?.message || '').toLowerCase().includes('abort')
           ) {
             throw new Error('已手动中止当前生成请求');
+          }
+          if (ccsStreamErr?.name === 'StreamIdleTimeoutError') {
+            throw ccsStreamErr;
           }
           if (
             attemptMessages.length > 1 &&
@@ -761,9 +819,10 @@ export async function executeRoutedLLMRequest({
       if (
         ccsErr?.message === '已手动中止当前生成请求' ||
         ccsErr?.name === 'AbortError' ||
+        ccsErr?.name === 'StreamIdleTimeoutError' ||
         String(ccsErr?.message || '').toLowerCase().includes('abort')
       ) {
-        throw new Error('已手动中止当前生成请求');
+        throw ccsErr?.name === 'StreamIdleTimeoutError' ? ccsErr : new Error('已手动中止当前生成请求');
       }
       if (typeof ctx.generateRaw !== 'function') {
         throw ccsErr;
@@ -777,6 +836,7 @@ export async function executeRoutedLLMRequest({
 
   let rawOut = '';
   if (typeof ctx.generateRaw === 'function') {
+    const rawRetryController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const invokeGenerateRaw = async (prefillToUse) => {
       const rawArgs = {
         systemPrompt: rawSystemPrompt,
@@ -788,7 +848,6 @@ export async function executeRoutedLLMRequest({
       }
 
       const streamEvt = ctx?.event_types?.STREAM_TOKEN_RECEIVED;
-      let mainAbortedByUser = false;
       const tokenListener = (cumulativeTokenText) => {
         if (!wantStream || typeof cumulativeTokenText !== 'string') return;
         const previewState = formatStreamingPreview(cumulativeTokenText, stripThink, prefillToUse);
@@ -801,23 +860,14 @@ export async function executeRoutedLLMRequest({
       if (wantStream && ctx?.eventSource && streamEvt) {
         ctx.eventSource.on(streamEvt, tokenListener);
       }
-      if (typeof ctx.stopGeneration === 'function') {
-        activeMainStreamAborter = () => {
-          mainAbortedByUser = true;
-          ctx.stopGeneration();
-        };
-        onAbortableChange?.(true);
-      }
 
       try {
         const resText = await ctx.generateRaw(rawArgs);
-        if (mainAbortedByUser && !String(resText || '').trim()) {
+        if (rawRetryController?.signal?.aborted && !String(resText || '').trim()) {
           throw new Error('已手动中止当前生成请求');
         }
         return resText;
       } finally {
-        activeMainStreamAborter = null;
-        onAbortableChange?.(false);
         if (wantStream && ctx?.eventSource && streamEvt) {
           if (typeof ctx.eventSource.removeListener === 'function') {
             ctx.eventSource.removeListener(streamEvt, tokenListener);
@@ -828,20 +878,30 @@ export async function executeRoutedLLMRequest({
       }
     };
 
-    rawOut = await runWithTransientRetry(
-      async () => {
-        try {
-          return await invokeGenerateRaw(rawPrefill);
-        } catch (rawErr) {
-          if (rawPrefill && isTrailingAssistantIncompatibleError(rawErr)) {
-            console.info('[NovelStudio] generateRaw 接口不支持 prefill，已自动剥离预填充重试');
-            return await invokeGenerateRaw('');
+    activeMainStreamAborter = () => {
+      rawRetryController?.abort();
+      if (typeof ctx.stopGeneration === 'function') ctx.stopGeneration();
+    };
+    onAbortableChange?.(true);
+    try {
+      rawOut = await runWithTransientRetry(
+        async () => {
+          try {
+            return await invokeGenerateRaw(rawPrefill);
+          } catch (rawErr) {
+            if (rawPrefill && isTrailingAssistantIncompatibleError(rawErr)) {
+              console.info('[NovelStudio] generateRaw 接口不支持 prefill，已自动剥离预填充重试');
+              return await invokeGenerateRaw('');
+            }
+            throw rawErr;
           }
-          throw rawErr;
-        }
-      },
-      { maxRetries: 2, baseDelayMs: retryBaseDelayMs }
-    );
+        },
+        { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: rawRetryController?.signal || null }
+      );
+    } finally {
+      activeMainStreamAborter = null;
+      onAbortableChange?.(false);
+    }
   } else if (typeof ctx.generateQuietPrompt === 'function') {
     rawOut = await ctx.generateQuietPrompt({
       quietPrompt: `${rawSystemPrompt}\n\n${rawPrompt}`,

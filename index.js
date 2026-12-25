@@ -165,17 +165,21 @@ async function pushActiveChapterToChat() {
   const ch = getActiveChapter(book);
   if (!ch.content.trim()) return notify('warning', '当前章正文为空');
 
-  const charName = ctx.characters?.[ctx.characterId]?.name || book.bookTitle || '旁白';
-  ctx.chat.push({
-    name: charName,
-    is_user: false,
-    is_system: false,
-    send_date: new Date().toISOString(),
-    mes: `### ${ch.title}\n\n${ch.content.trim()}`,
-  });
-  if (typeof ctx.saveChat === 'function') await ctx.saveChat();
-  if (typeof ctx.reloadCurrentChat === 'function') await ctx.reloadCurrentChat();
-  notify('success', `已推送「${ch.title}」至聊天末尾`);
+  try {
+    const charName = ctx.characters?.[ctx.characterId]?.name || book.bookTitle || '旁白';
+    ctx.chat.push({
+      name: charName,
+      is_user: false,
+      is_system: false,
+      send_date: new Date().toISOString(),
+      mes: `### ${ch.title}\n\n${ch.content.trim()}`,
+    });
+    if (typeof ctx.saveChat === 'function') await ctx.saveChat();
+    if (typeof ctx.reloadCurrentChat === 'function') await ctx.reloadCurrentChat();
+    notify('success', `已推送「${ch.title}」至聊天末尾`);
+  } catch (err) {
+    notify('error', `推送章节至聊天失败：${err?.message || err}`);
+  }
 }
 
 /* ---------------- 三栏沉浸写作工作台 DOM 构建 ---------------- */
@@ -2010,6 +2014,11 @@ function switchActiveChapter(chapterId) {
 
 async function switchBookFromShelf(bookId) {
   if (!bookId) return;
+  if (runtimeState.isGenerating || runtimeState.ingest.running) {
+    const sel = document.getElementById('ns-quick-book-select');
+    if (sel && runtimeState.currentBook) sel.value = runtimeState.currentBook.bookId;
+    return notify('warning', '正在执行生成或拆书任务，请先暂停或中止后再切换书籍');
+  }
   await flushPendingBookSave();
   if (runtimeState.currentBook) await dbSaveBook(runtimeState.currentBook);
   const loaded = await dbGetBook(bookId);
@@ -2792,6 +2801,7 @@ globalThis.jQuery(async () => {
     if (ctx?.eventSource && ctx?.event_types) {
       if (ctx.event_types.CHAT_CHANGED) {
         ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, async () => {
+          if (runtimeState.isGenerating || runtimeState.ingest.running) return;
           await initOrSyncBookshelf(true);
           if (runtimeState.isOpen) await renderStudioAll();
         });

@@ -1272,12 +1272,17 @@ body.ns-body-lock {
   }
   .ns-topbar-right {
     flex-shrink: 0;
+    margin-left: 0;
     gap: 2px;
   }
   .ns-book-select-bare {
+    width: 0;
     max-width: 100%;
     flex: 1;
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 14px !important;
     padding: 4px 2px;
   }
@@ -1328,6 +1333,11 @@ body.ns-body-lock {
   }
   .ns-chapter-item-title {
     font-size: 13.5px;
+  }
+
+  .ns-editor-stage {
+    overflow-x: hidden;
+    max-width: 100%;
   }
 
   /* 章节标题栏改为双行：第 1 行完整大标题，第 2 行分卷与插写/分叉/改写横滑操作条 */
@@ -1443,6 +1453,8 @@ body.ns-body-lock {
   }
   #ns-next-beat {
     grid-area: input;
+    width: 100%;
+    min-width: 0;
     padding: 8px 10px;
   }
   #ns-continue-btn {
