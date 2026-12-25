@@ -204,13 +204,14 @@ function buildStudioDOM() {
           ${iconSvg('gitBranch', true)}<span>魔改线</span>
         </button>
         <span id="ns-stats-badge" class="ns-telemetry-text">本章 0 字 · 全书 0 字</span>
-        <div id="ns-status-banner" class="ns-status-banner ns-hidden">
-          <span class="ns-dot ns-dot-pulse"></span>
-          <span id="ns-status-line">正在处理...</span>
-          <button id="ns-abort-req-btn" class="ns-text-link ns-hidden" type="button" style="color:#ffb3b0; font-weight:600;">中止</button>
-          <button id="ns-stop-batch-btn" class="ns-text-link ns-hidden" type="button" style="color:#ffb3b0; font-weight:600;">停止批量</button>
-        </div>
         <span id="ns-silent-bible-pill" class="ns-silent-pill ns-hidden"></span>
+      </div>
+
+      <div id="ns-status-banner" class="ns-status-banner ns-hidden">
+        <span class="ns-dot ns-dot-pulse"></span>
+        <span id="ns-status-line">正在处理...</span>
+        <button id="ns-abort-req-btn" class="ns-text-link ns-hidden" type="button" style="color:#ffb3b0; font-weight:600;">中止</button>
+        <button id="ns-stop-batch-btn" class="ns-text-link ns-hidden" type="button" style="color:#ffb3b0; font-weight:600;">停止批量</button>
       </div>
 
       <div class="ns-topbar-right">
@@ -231,6 +232,10 @@ function buildStudioDOM() {
           <span id="ns-route-status-text">主连接 · 酒馆预设</span>
         </button>
         <button id="ns-top-settings-btn" class="ns-icon-btn" type="button" title="预设、模型路由与笔触偏好设置">${iconSvg('sliders')}</button>
+
+        <button id="ns-mobile-tools-btn" class="ns-btn ns-btn-subtle ns-btn-sm ns-mobile-only" type="button" title="打开工具抽屉（拆书/大纲/书架/世界书/改错名/设置）">
+          ${iconSvg('layers', true)}<span>工具</span>
+        </button>
 
         <details id="ns-appearance-popover" class="ns-popover">
           <summary class="ns-icon-btn" title="切换稿纸主题与排版">${iconSvg('palette')}</summary>
@@ -301,6 +306,9 @@ function buildStudioDOM() {
 
         <div id="ns-chapter-list" class="ns-chapter-list"></div>
       </aside>
+
+      <!-- 移动端抽屉半透明遮罩（点击外部立即收起左右抽屉） -->
+      <div id="ns-mobile-scrim" class="ns-mobile-scrim ns-hidden"></div>
 
       <!-- 中栏：沉浸文学稿纸主场 -->
       <main class="ns-editor-stage">
@@ -547,7 +555,52 @@ function renderFloatPresetChips() {
   );
 }
 
-/* ---------------- 划词悬浮气泡定位与隐藏 ---------------- */
+/* ---------------- 移动端视口适配、抽屉互斥与划词改写条 ---------------- */
+
+function isMobileViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= 768;
+}
+
+function isNarrowOverlayViewport() {
+  return typeof window !== 'undefined' && window.innerWidth <= 960;
+}
+
+function syncVisualViewportMetrics() {
+  if (typeof window === 'undefined') return;
+  const vv = window.visualViewport;
+  const heightPx = vv ? Math.round(vv.height) : window.innerHeight;
+  const topPx = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+  for (const id of ['ns-studio-overlay', 'ns-drawer-modal']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (vv && window.innerWidth <= 960) {
+      el.style.setProperty('--ns-vv-height', `${heightPx}px`);
+      el.style.setProperty('--ns-vv-top', `${topPx}px`);
+    } else {
+      el.style.removeProperty('--ns-vv-height');
+      el.style.removeProperty('--ns-vv-top');
+    }
+  }
+}
+
+function syncMobileScrim() {
+  const scrim = document.getElementById('ns-mobile-scrim');
+  if (!scrim) return;
+  const hasOverlayDrawer =
+    isNarrowOverlayViewport() &&
+    !runtimeState.zenMode &&
+    (!runtimeState.sidebarCollapsed || runtimeState.rightPanelOpen);
+  scrim.classList.toggle('ns-hidden', !hasOverlayDrawer);
+}
+
+function closeMobileDrawers() {
+  runtimeState.sidebarCollapsed = true;
+  runtimeState.rightPanelOpen = false;
+  document.getElementById('ns-sidebar')?.classList.add('ns-collapsed');
+  document.getElementById('ns-right-panel')?.classList.add('ns-collapsed');
+  document.getElementById('ns-toggle-right-btn')?.classList.remove('ns-active');
+  syncMobileScrim();
+}
 
 let lastPointerPos = { x: 0, y: 0 };
 
@@ -566,6 +619,13 @@ function showFloatRewriteBar() {
   if (countEl) countEl.textContent = `${countWords(sel.text)}字`;
   customRow?.classList.add('ns-hidden');
   bar.classList.remove('ns-hidden');
+
+  // 手机端：底部吸附在导演坞上方（彻底避开 iOS/Android 系统原生复制/全选弹窗）
+  if (isMobileViewport()) {
+    bar.style.left = '';
+    bar.style.top = '';
+    return;
+  }
 
   const vw = window.innerWidth || 1200;
   const vh = window.innerHeight || 800;
@@ -1024,6 +1084,7 @@ function renderBeatsList(book = getCurrentBook(), chapter = getActiveChapter(boo
       const inp = document.getElementById('ns-next-beat');
       if (inp) inp.value = chapter.nextBeat;
       renderBeatsList(book, chapter);
+      if (isMobileViewport()) closeMobileDrawers();
       handleRunContinuation(false);
     })
   );
@@ -1944,6 +2005,7 @@ function switchActiveChapter(chapterId) {
     } else renderChapterList(book);
   }
   renderActiveChapterFields(book);
+  if (isMobileViewport()) closeMobileDrawers();
 }
 
 async function switchBookFromShelf(bookId) {
@@ -2032,16 +2094,25 @@ function toggleStudio(forceState) {
   const next = typeof forceState === 'boolean' ? forceState : !runtimeState.isOpen;
   runtimeState.isOpen = next;
   overlay.classList.toggle('ns-hidden', !next);
-  if (!next) hideFloatRewriteBar();
-  if (next) {
-    if (!didInitialResponsiveCheck && typeof window !== 'undefined' && window.innerWidth <= 1080) {
+  document.body?.classList.toggle('ns-body-lock', next);
+  if (!next) {
+    hideFloatRewriteBar();
+    return;
+  }
+  syncVisualViewportMetrics();
+  if (!didInitialResponsiveCheck && typeof window !== 'undefined') {
+    if (window.innerWidth <= 768) {
+      didInitialResponsiveCheck = true;
+      closeMobileDrawers();
+    } else if (window.innerWidth <= 1080) {
       didInitialResponsiveCheck = true;
       runtimeState.rightPanelOpen = false;
       document.getElementById('ns-right-panel')?.classList.add('ns-collapsed');
       document.getElementById('ns-toggle-right-btn')?.classList.remove('ns-active');
     }
-    renderStudioAll();
   }
+  syncMobileScrim();
+  renderStudioAll();
 }
 
 /* ---------------- 事件绑定 ---------------- */
@@ -2107,6 +2178,31 @@ function bindStudioEvents() {
     }
   });
 
+  window.addEventListener('resize', () => {
+    if (!runtimeState.isOpen) return;
+    syncVisualViewportMetrics();
+    syncMobileScrim();
+  });
+  if (typeof window !== 'undefined' && window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+      if (runtimeState.isOpen) syncVisualViewportMetrics();
+    });
+    window.visualViewport.addEventListener('scroll', () => {
+      if (runtimeState.isOpen) syncVisualViewportMetrics();
+    });
+  }
+
+  document.getElementById('ns-mobile-scrim')?.addEventListener('click', closeMobileDrawers);
+  document.getElementById('ns-mobile-tools-btn')?.addEventListener('click', () => {
+    if (isMobileViewport()) closeMobileDrawers();
+    const book = getCurrentBook();
+    const defaultDrawer =
+      (book.ingestPool || []).length > 0 || (book.chapters.length >= 2 && book.chapters.some((c) => !c.summary?.trim()))
+        ? 'ingest'
+        : 'shelf';
+    openStudioDrawer(runtimeState.activeDrawer || defaultDrawer);
+  });
+
   // 顶栏按钮
   document.getElementById('ns-abort-req-btn')?.addEventListener('click', () => {
     if (abortActiveRoutedRequest()) {
@@ -2122,12 +2218,23 @@ function bindStudioEvents() {
     if (runtimeState.zenMode) toggleZenMode(false);
     runtimeState.sidebarCollapsed = !runtimeState.sidebarCollapsed;
     document.getElementById('ns-sidebar')?.classList.toggle('ns-collapsed', runtimeState.sidebarCollapsed);
+    if (!runtimeState.sidebarCollapsed && isNarrowOverlayViewport()) {
+      runtimeState.rightPanelOpen = false;
+      document.getElementById('ns-right-panel')?.classList.add('ns-collapsed');
+      document.getElementById('ns-toggle-right-btn')?.classList.remove('ns-active');
+    }
+    syncMobileScrim();
   });
   document.getElementById('ns-toggle-right-btn')?.addEventListener('click', (e) => {
     if (runtimeState.zenMode) toggleZenMode(false);
     runtimeState.rightPanelOpen = !runtimeState.rightPanelOpen;
     document.getElementById('ns-right-panel')?.classList.toggle('ns-collapsed', !runtimeState.rightPanelOpen);
     e.currentTarget.classList.toggle('ns-active', runtimeState.rightPanelOpen);
+    if (runtimeState.rightPanelOpen && isNarrowOverlayViewport()) {
+      runtimeState.sidebarCollapsed = true;
+      document.getElementById('ns-sidebar')?.classList.add('ns-collapsed');
+    }
+    syncMobileScrim();
   });
   document.getElementById('ns-quick-book-select')?.addEventListener('change', (e) => {
     if (e.target.value) switchBookFromShelf(e.target.value);
@@ -2191,6 +2298,12 @@ function bindStudioEvents() {
   document.getElementById('ns-onboard-beats-btn')?.addEventListener('click', () => {
     runtimeState.rightPanelOpen = true;
     document.getElementById('ns-right-panel')?.classList.remove('ns-collapsed');
+    document.getElementById('ns-toggle-right-btn')?.classList.add('ns-active');
+    if (isNarrowOverlayViewport()) {
+      runtimeState.sidebarCollapsed = true;
+      document.getElementById('ns-sidebar')?.classList.add('ns-collapsed');
+    }
+    syncMobileScrim();
     switchRightPanelTab('beats');
     document.getElementById('ns-chapter-outline')?.focus();
   });
@@ -2347,8 +2460,8 @@ function bindStudioEvents() {
     if (onboard) onboard.classList.toggle('ns-hidden', !(book.chapters.length === 1 && totalWords === 0 && !runtimeState.zenMode));
     saveCurrentBookDebounced(650);
   });
-  editor?.addEventListener('mouseup', (e) => {
-    lastPointerPos = { x: e.clientX, y: e.clientY };
+  const syncEditorSelection = () => {
+    if (!editor) return;
     const ch = getActiveChapter();
     const start = editor.selectionStart ?? 0;
     const end = editor.selectionEnd ?? 0;
@@ -2359,19 +2472,27 @@ function bindStudioEvents() {
       runtimeState.selection = { chapterId: null, start: 0, end: 0, text: '' };
       hideFloatRewriteBar();
     }
+  };
+  let mobileSelTimer = null;
+  editor?.addEventListener('mouseup', (e) => {
+    lastPointerPos = { x: e.clientX, y: e.clientY };
+    syncEditorSelection();
+  });
+  editor?.addEventListener('touchend', () => {
+    clearTimeout(mobileSelTimer);
+    mobileSelTimer = setTimeout(syncEditorSelection, 120);
+  });
+  document.addEventListener('selectionchange', () => {
+    if (!runtimeState.isOpen || document.activeElement !== editor) return;
+    clearTimeout(mobileSelTimer);
+    mobileSelTimer = setTimeout(syncEditorSelection, 140);
   });
   editor?.addEventListener('keyup', (e) => {
-    if (e.shiftKey || e.key.startsWith('Arrow')) {
-      const ch = getActiveChapter();
-      const start = editor.selectionStart ?? 0;
-      const end = editor.selectionEnd ?? 0;
-      if (end > start && editor.value.slice(start, end).trim().length > 0) {
-        runtimeState.selection = { chapterId: ch.id, start, end, text: editor.value.slice(start, end) };
-        showFloatRewriteBar();
-      } else hideFloatRewriteBar();
-    }
+    if (e.shiftKey || e.key.startsWith('Arrow')) syncEditorSelection();
   });
-  editor?.addEventListener('scroll', () => hideFloatRewriteBar());
+  editor?.addEventListener('scroll', () => {
+    if (!isMobileViewport()) hideFloatRewriteBar();
+  });
 
   document.getElementById('ns-float-custom-toggle')?.addEventListener('click', () => {
     const row = document.getElementById('ns-float-custom-row');

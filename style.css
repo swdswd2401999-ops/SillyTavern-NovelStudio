@@ -148,6 +148,13 @@
 .ns-hidden {
   display: none !important;
 }
+.ns-mobile-only {
+  display: none !important;
+}
+body.ns-body-lock {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
 
 /* 通用排版原子 */
 .ns-stack { display: flex; flex-direction: column; gap: 12px; }
@@ -224,18 +231,44 @@
   display: flex;
   flex-direction: column;
   font-family: var(--ns-font-ui);
+  overscroll-behavior: contain;
 }
-#ns-studio-overlay.ns-mode-fullscreen { inset: 0; width: 100vw; height: 100vh; }
+#ns-studio-overlay.ns-mode-fullscreen {
+  left: 0;
+  right: 0;
+  top: var(--ns-vv-top, 0px);
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  height: var(--ns-vv-height, 100dvh);
+}
 #ns-studio-overlay.ns-mode-sidebar {
-  top: 0; right: 0; bottom: 0;
+  top: var(--ns-vv-top, 0px);
+  right: 0;
   width: min(1040px, 96vw);
   height: 100vh;
+  height: 100dvh;
+  height: var(--ns-vv-height, 100dvh);
   border-left: 1px solid var(--ns-border-strong);
   box-shadow: -12px 0 36px rgba(0, 0, 0, 0.5);
 }
 #ns-studio-overlay.ns-zen-mode .ns-sidebar,
 #ns-studio-overlay.ns-zen-mode .ns-right-panel {
   display: none !important;
+}
+
+.ns-mobile-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.ns-router-pair-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 10px;
 }
 
 /* 顶栏 */
@@ -255,6 +288,9 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+.ns-topbar-right {
+  margin-left: auto;
 }
 .ns-book-select-bare {
   background: transparent;
@@ -484,6 +520,7 @@
   min-height: 0;
   display: flex;
   overflow: hidden;
+  position: relative;
 }
 
 /* 左栏：目录与查找替换 */
@@ -545,7 +582,7 @@
 .ns-search-snippet-btn:hover { background: var(--ns-bg-hover); color: var(--ns-text-main); }
 .ns-search-hit { background: var(--ns-gold-soft); color: var(--ns-gold); padding: 0 2px; border-radius: 2px; }
 
-.ns-chapter-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.ns-chapter-list { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .ns-volume-header {
   display: flex;
   align-items: center;
@@ -665,6 +702,8 @@
   line-height: var(--ns-editor-lh);
   letter-spacing: 0.025em;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 20px max(28px, calc((100% - var(--ns-page-width)) / 2)) 110px;
 }
@@ -841,6 +880,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -973,7 +1014,7 @@
 .ns-sheet-pill:hover { color: var(--ns-text-main); background: var(--ns-bg-hover); }
 .ns-sheet-pill.ns-active { background: var(--ns-accent-soft); border-color: var(--ns-accent-border); color: var(--ns-text-main); font-weight: 500; }
 
-.ns-sheet-body { flex: 1; overflow-y: auto; padding: 16px; }
+.ns-sheet-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 16px; }
 .ns-drawer-pane { display: flex; flex-direction: column; gap: 12px; }
 .ns-sub-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
@@ -1155,9 +1196,364 @@
 }
 
 @media (max-width: 960px) {
-  .ns-right-panel { position: absolute; top: 46px; right: 0; bottom: 0; z-index: 30; box-shadow: -10px 0 30px rgba(0, 0, 0, 0.45); }
-  .ns-sidebar { position: absolute; top: 46px; left: 0; bottom: 0; z-index: 30; box-shadow: 10px 0 30px rgba(0, 0, 0, 0.45); }
-  .ns-branches-grid, .ns-two-col, .ns-three-col, .ns-review-columns, .ns-wi-fields-row, .ns-cons-quick-grid, .ns-glossary-row-grid { grid-template-columns: 1fr; }
+  .ns-right-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 35; width: min(86vw, 330px); box-shadow: -10px 0 30px rgba(0, 0, 0, 0.48); }
+  .ns-sidebar { position: absolute; top: 0; left: 0; bottom: 0; z-index: 35; width: min(86vw, 310px); box-shadow: 10px 0 30px rgba(0, 0, 0, 0.48); }
+  .ns-branches-grid, .ns-two-col, .ns-three-col, .ns-review-columns, .ns-wi-fields-row, .ns-cons-quick-grid, .ns-glossary-row-grid, .ns-router-pair-grid { grid-template-columns: 1fr; }
   .ns-paper-header, .ns-director-dock-wrap { padding-left: 14px; padding-right: 14px; }
   #ns-editor-textarea { padding: 14px 16px 90px; }
+}
+
+/* 触屏设备取消纯 hover 隐藏，确保目录操作按钮可直接点按 */
+@media (hover: none), (max-width: 768px) {
+  .ns-vol-hover-actions { display: inline-flex; }
+  .ns-chapter-item.ns-active .ns-chapter-item-actions { display: inline-flex; }
+}
+
+/* 手机竖屏深度适配（320px ~ 768px 原生 App 级触控布局） */
+@media (max-width: 768px) {
+  /* 悬浮入口按钮挪至右下安全区，绝不遮挡 SillyTavern 移动端顶部导航图标 */
+  #ns-quick-launch-btn {
+    top: auto;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    right: 12px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  }
+
+  #ns-studio-overlay .ns-mobile-only,
+  #ns-drawer-modal .ns-mobile-only {
+    display: inline-flex !important;
+  }
+
+  /* 手机端强制全屏无侧边停靠缝隙 */
+  #ns-studio-overlay.ns-mode-sidebar {
+    left: 0;
+    width: 100vw;
+    border-left: none;
+  }
+
+  /* 防止 iOS Safari 聚焦输入框自动放大页面 */
+  #ns-studio-overlay input[type="text"],
+  #ns-studio-overlay input[type="number"],
+  #ns-studio-overlay textarea,
+  #ns-studio-overlay select,
+  #ns-drawer-modal input[type="text"],
+  #ns-drawer-modal input[type="number"],
+  #ns-drawer-modal textarea,
+  #ns-drawer-modal select {
+    font-size: 16px;
+  }
+
+  /* 舒适触控热区 */
+  #ns-studio-overlay .ns-icon-btn,
+  #ns-drawer-modal .ns-icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px;
+  }
+  #ns-studio-overlay .ns-btn,
+  #ns-drawer-modal .ns-btn {
+    min-height: 34px;
+  }
+
+  /* 顶栏精简为单行无溢出（生成状态栏自动降落为第 2 行进度条） */
+  .ns-topbar {
+    height: auto;
+    min-height: 48px;
+    padding: calc(4px + env(safe-area-inset-top, 0px)) 8px 4px;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .ns-topbar-left {
+    flex: 1;
+    min-width: 0;
+    gap: 3px;
+  }
+  .ns-topbar-right {
+    flex-shrink: 0;
+    gap: 2px;
+  }
+  .ns-book-select-bare {
+    max-width: 100%;
+    flex: 1;
+    min-width: 0;
+    font-size: 14px !important;
+    padding: 4px 2px;
+  }
+  #ns-top-ingest-btn,
+  #ns-top-planner-btn,
+  #ns-top-shelf-btn,
+  #ns-top-wi-btn,
+  #ns-top-cons-btn,
+  #ns-route-status-btn,
+  #ns-top-settings-btn,
+  #ns-zen-btn,
+  #ns-toggle-mode-btn,
+  #ns-redo-btn,
+  #ns-fork-origin-pill,
+  #ns-silent-bible-pill,
+  .ns-topbar .ns-divider-v {
+    display: none !important;
+  }
+  #ns-status-banner {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: space-between;
+    border-radius: var(--ns-radius-sm);
+    padding: 5px 10px;
+    margin-top: 2px;
+    font-size: 12px;
+  }
+
+  /* 外观菜单在手机端固定贴顶右对齐，绝不溢出屏幕左边 */
+  .ns-popover-menu {
+    position: fixed;
+    top: calc(52px + env(safe-area-inset-top, 0px));
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: 340px;
+    margin-left: auto;
+    z-index: 80;
+  }
+
+  /* 侧栏抽屉底部留出全面屏安全区 */
+  .ns-sidebar,
+  .ns-right-panel {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .ns-chapter-item {
+    padding: 9px 10px;
+  }
+  .ns-chapter-item-title {
+    font-size: 13.5px;
+  }
+
+  /* 章节标题栏改为双行：第 1 行完整大标题，第 2 行分卷与插写/分叉/改写横滑操作条 */
+  .ns-paper-header {
+    padding: 8px 12px 4px;
+  }
+  .ns-paper-title-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding-bottom: 8px;
+  }
+  .ns-chapter-title-group {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .ns-vol-pill-select {
+    align-self: flex-start;
+    max-width: 100%;
+    font-size: 12px !important;
+    padding: 3px 10px;
+  }
+  .ns-chapter-title-clean {
+    font-size: 18px !important;
+    padding: 2px 0;
+  }
+  .ns-paper-title-row > div:last-child {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .ns-paper-title-row > div:last-child::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ns-onboarding-strip {
+    padding: 8px 12px;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .ns-inline-insert-bar {
+    padding: 8px 12px;
+  }
+
+  /* 稿纸正文区手机端留白与阅读舒适度 */
+  #ns-editor-textarea {
+    padding: 12px 15px 40px;
+    font-size: max(16px, var(--ns-editor-size));
+  }
+
+  /* 手机端划词改写栏：吸附在底部操作区正上方，横向可滑，绝不撞车系统原生复制气泡 */
+  .ns-float-rewrite-bar {
+    position: relative !important;
+    left: auto !important;
+    top: auto !important;
+    z-index: 20;
+    width: 100%;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    box-shadow: none;
+    padding: 7px 10px;
+  }
+  .ns-float-rewrite-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+  .ns-float-rewrite-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .ns-float-preset-chips {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+  .ns-float-chip {
+    padding: 6px 11px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* 手机端审阅抽屉：单列舒展显示，操作按钮大且易点 */
+  .ns-review-drawer {
+    max-height: 60dvh;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    overscroll-behavior: contain;
+  }
+  .ns-review-col textarea,
+  .ns-review-diff-view {
+    min-height: 110px;
+    max-height: 28dvh;
+    font-size: 16px;
+  }
+
+  /* 手机端底部导演坞：双行网格，输入框占满主行宽度不再挤成 35px */
+  .ns-director-dock-wrap {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .ns-director-bar {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    grid-template-areas:
+      "input input input send"
+      "dir branch words words";
+    gap: 6px;
+    align-items: center;
+  }
+  #ns-next-beat {
+    grid-area: input;
+    padding: 8px 10px;
+  }
+  #ns-continue-btn {
+    grid-area: send;
+    padding: 8px 14px;
+    min-height: 38px;
+  }
+  #ns-toggle-director-chips-btn {
+    grid-area: dir;
+  }
+  #ns-gen-branches-btn {
+    grid-area: branch;
+  }
+  #ns-continue-words-select {
+    grid-area: words;
+    justify-self: end;
+    font-size: 13px !important;
+    min-height: 34px;
+  }
+  .ns-branches-tray {
+    max-height: 38dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ns-scene-director-tray {
+    max-height: 32dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 手机端工具抽屉弹窗：原生底部全宽 Bottom Sheet + 顶部单行横滑切换 */
+  .ns-modal-backdrop {
+    padding: 0;
+    align-items: flex-end;
+    top: var(--ns-vv-top, 0px);
+    height: 100vh;
+    height: 100dvh;
+    height: var(--ns-vv-height, 100dvh);
+  }
+  .ns-sheet-dialog {
+    width: 100%;
+    max-width: 100vw;
+    height: 93dvh;
+    max-height: calc(var(--ns-vv-height, 100dvh) - env(safe-area-inset-top, 0px));
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+  }
+  .ns-sheet-header {
+    position: relative;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 12px 8px;
+  }
+  .ns-sheet-header-left {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .ns-sheet-title {
+    padding-right: 40px;
+    font-size: 15px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #ns-close-drawer-btn {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+  }
+  .ns-sheet-switcher {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .ns-sheet-switcher::-webkit-scrollbar {
+    display: none;
+  }
+  .ns-sheet-pill {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  .ns-sheet-body {
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .ns-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .ns-seg-btn {
+    white-space: nowrap;
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  .ns-ing-checks-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    font-size: 13.5px;
+  }
+  .ns-preset-entry-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }

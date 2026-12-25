@@ -729,7 +729,7 @@ export function buildDrawerModalElement() {
                 <strong style="font-size:13px;">正文创作主通道（续写 / 划词改写 / 光标插写）</strong>
                 <button id="ns-router-test-prose-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">测试连通</button>
               </div>
-              <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
+              <div class="ns-router-pair-grid">
                 <select id="ns-router-prose-select" class="ns-select"></select>
                 <input id="ns-router-prose-tokens" class="ns-input" type="number" min="512" max="32768" step="256" title="最大输出 Token" />
               </div>
@@ -739,7 +739,7 @@ export function buildDrawerModalElement() {
                 <strong style="font-size:13px;">后台副通道（卡文走向 / 拆节拍 / 静默圣经 / 世界书 / 巡检）</strong>
                 <button id="ns-router-test-util-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">测试连通</button>
               </div>
-              <div style="display:grid; grid-template-columns:2fr 1fr; gap:10px;">
+              <div class="ns-router-pair-grid">
                 <select id="ns-router-util-select" class="ns-select"></select>
                 <input id="ns-router-util-tokens" class="ns-input" type="number" min="512" max="16384" step="256" title="最大输出 Token" />
               </div>
