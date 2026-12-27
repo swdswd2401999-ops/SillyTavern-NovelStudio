@@ -8,6 +8,7 @@
  */
 
 import { dbSaveAsset, dbGetAsset, dbDeleteAsset } from './db.js';
+import { BUILTIN_PRESET_NAME, BUILTIN_PRESET_DATA } from './builtin-preset.js';
 
 const ASSET_KEY_UPLOADED_PRESET = 'preset_bridge_uploaded_preset';
 const ASSET_KEY_UPLOADED_REGEX = 'preset_bridge_uploaded_regex';
@@ -15,8 +16,7 @@ const ASSET_KEY_UPLOADED_REGEX = 'preset_bridge_uploaded_regex';
 let runtimeUploadedPresetData = null;
 let runtimeUploadedRegexScripts = [];
 
-const BUILTIN_MARKER_IDS = new Set([
-  'chatHistory',
+const CONTEXT_MARKER_IDS = new Set([
   'worldInfoBefore',
   'worldInfoAfter',
   'charDescription',
@@ -26,17 +26,24 @@ const BUILTIN_MARKER_IDS = new Set([
   'dialogueExamples',
 ]);
 
+const BUILTIN_MARKER_IDS = new Set([
+  'chatHistory',
+  ...CONTEXT_MARKER_IDS,
+]);
+
 // SillyTavern regex_placement 枚举常量：1 = USER_INPUT, 2 = AI_OUTPUT
 const REGEX_PLACEMENT_USER_INPUT = 1;
 const REGEX_PLACEMENT_AI_OUTPUT = 2;
 
+export const PRESET_SOURCE_BUILTIN = '__BUILTIN_DEFAULT__';
 export const PRESET_SOURCE_AUTO = '__AUTO_ROUTE__';
 export const PRESET_SOURCE_LIVE = '__ACTIVE_LIVE__';
 export const PRESET_SOURCE_UPLOADED = '__UPLOADED_JSON__';
 
 export const DEFAULT_PRESET_BRIDGE_CONFIG = Object.freeze({
   enabled: true,
-  sourcePresetName: PRESET_SOURCE_AUTO,
+  sourcePresetName: PRESET_SOURCE_BUILTIN,
+  builtinDefaultApplied: true,
   systemPromptMode: 'replace_base',
   selectedEntryIds: [],
   userCustomizedSelection: false,
@@ -69,7 +76,8 @@ export function normalizePresetBridgeConfig(raw) {
   const inlineRegexes = Array.isArray(base.uploadedRegexScripts) ? base.uploadedRegexScripts : [];
   return {
     enabled: base.enabled !== undefined ? Boolean(base.enabled) : true,
-    sourcePresetName: String(base.sourcePresetName || PRESET_SOURCE_AUTO),
+    sourcePresetName: String(base.sourcePresetName || PRESET_SOURCE_BUILTIN),
+    builtinDefaultApplied: Boolean(base.builtinDefaultApplied),
     systemPromptMode: base.systemPromptMode === 'append' ? 'append' : 'replace_base',
     selectedEntryIds: Array.isArray(base.selectedEntryIds) ? base.selectedEntryIds.map(String) : [],
     userCustomizedSelection: Boolean(base.userCustomizedSelection),
@@ -113,7 +121,8 @@ export function getEffectiveUploadedRegexScripts(cfg) {
 
 /**
  * 启动水合与平滑外置迁移：
- * 若旧版 extensionSettings 中内联了巨型 uploadedPresetData / uploadedRegexScripts，自动迁入 IndexedDB assets 并清空原内联大字段。
+ * 1. 若旧版 extensionSettings 中内联了巨型 uploadedPresetData / uploadedRegexScripts，自动迁入 IndexedDB assets 并清空原内联大字段；
+ * 2. 一次性将旧版未手动定制的默认来源（__AUTO_ROUTE__）平滑升级为插件内置默认破甲预设（之后用户可随时自由切回任意酒馆预设）。
  */
 export async function hydratePresetAssetsFromDB(settings) {
   if (!settings || typeof settings !== 'object') return false;
@@ -143,6 +152,16 @@ export async function hydratePresetAssetsFromDB(settings) {
     const storedRegex = await dbGetAsset(ASSET_KEY_UPLOADED_REGEX);
     runtimeUploadedRegexScripts = Array.isArray(storedRegex) ? storedRegex : [];
     cfg.uploadedRegexCount = runtimeUploadedRegexScripts.length;
+  }
+
+  if (!cfg.builtinDefaultApplied) {
+    cfg.builtinDefaultApplied = true;
+    if (cfg.sourcePresetName === PRESET_SOURCE_AUTO && !cfg.userCustomizedSelection) {
+      cfg.sourcePresetName = PRESET_SOURCE_BUILTIN;
+      cfg.selectedEntryIds = [];
+      cfg.manualEmptySelection = false;
+    }
+    migrated = true;
   }
 
   return migrated;
@@ -260,12 +279,23 @@ export function resolveEffectivePresetSource(
   taskType = 'continue'
 ) {
   const cfg = normalizePresetBridgeConfig(bridgeConfig || settings?.presetBridge);
-  const requested = String(cfg.sourcePresetName || PRESET_SOURCE_AUTO).trim();
+  const requested = String(cfg.sourcePresetName || PRESET_SOURCE_BUILTIN).trim();
+
+  if (requested === PRESET_SOURCE_BUILTIN) {
+    return {
+      effectiveKey: PRESET_SOURCE_BUILTIN,
+      viaRouteProfile: false,
+      isBuiltinPreset: true,
+      routeProfilePreset: '',
+      resolvedName: BUILTIN_PRESET_NAME,
+    };
+  }
 
   if (requested === PRESET_SOURCE_UPLOADED) {
     return {
       effectiveKey: PRESET_SOURCE_UPLOADED,
       viaRouteProfile: false,
+      isBuiltinPreset: false,
       routeProfilePreset: '',
       resolvedName: cfg.uploadedPresetName || '本地预设',
     };
@@ -286,6 +316,7 @@ export function resolveEffectivePresetSource(
         return {
           effectiveKey: routePreset,
           viaRouteProfile: true,
+          isBuiltinPreset: false,
           routeProfilePreset: routePreset,
           resolvedName: routePreset,
         };
@@ -294,6 +325,7 @@ export function resolveEffectivePresetSource(
     return {
       effectiveKey: PRESET_SOURCE_LIVE,
       viaRouteProfile: false,
+      isBuiltinPreset: false,
       routeProfilePreset: routePreset,
       resolvedName: liveActiveName || '当前预设',
     };
@@ -303,6 +335,7 @@ export function resolveEffectivePresetSource(
     return {
       effectiveKey: PRESET_SOURCE_LIVE,
       viaRouteProfile: false,
+      isBuiltinPreset: false,
       routeProfilePreset: routePreset,
       resolvedName: liveActiveName || '当前预设',
     };
@@ -311,13 +344,14 @@ export function resolveEffectivePresetSource(
   return {
     effectiveKey: requested,
     viaRouteProfile: false,
+    isBuiltinPreset: false,
     routeProfilePreset: routePreset,
     resolvedName: requested,
   };
 }
 
 /**
- * 列出当前酒馆可供选择的所有对话预设清单（含自动跟随主通道配置档预设选项）
+ * 列出当前可供选择的所有对话预设清单（始终置顶插件内置默认破甲预设，不受酒馆主界面所选预设限制）
  */
 export function listTavernPresets(ctx, bridgeConfig = null, settings = null) {
   const cfg = normalizePresetBridgeConfig(bridgeConfig || settings?.presetBridge);
@@ -365,6 +399,10 @@ export function listTavernPresets(ctx, bridgeConfig = null, settings = null) {
 
   const options = [
     {
+      value: PRESET_SOURCE_BUILTIN,
+      label: `插件内置默认预设：${BUILTIN_PRESET_NAME}（完整破甲 · 独立于酒馆预设）`,
+    },
+    {
       value: PRESET_SOURCE_AUTO,
       label: `自动跟随主通道路由预设 (${autoTargetHint})`,
     },
@@ -398,28 +436,32 @@ export function listTavernPresets(ctx, bridgeConfig = null, settings = null) {
   return {
     activeName,
     routePreset,
-    managerAvailable: Boolean(pm || ctx?.chatCompletionSettings?.prompts),
+    managerAvailable: Boolean(pm || ctx?.chatCompletionSettings?.prompts || BUILTIN_PRESET_DATA),
     options,
   };
 }
 
 /**
- * 读取指定来源的完整酒馆预设数据对象（支持 PRESET_SOURCE_AUTO 自动识别主通道配置档关联预设）
+ * 读取指定来源的完整酒馆预设数据对象（支持 PRESET_SOURCE_BUILTIN 插件内置默认破甲预设与酒馆预设）
  */
 export function loadTavernPresetData(
   ctx,
-  sourceKey = PRESET_SOURCE_AUTO,
+  sourceKey = PRESET_SOURCE_BUILTIN,
   bridgeConfig = null,
   settings = null,
   taskType = 'continue'
 ) {
   const cfg = normalizePresetBridgeConfig(bridgeConfig || settings?.presetBridge);
-  const rawKey = String(sourceKey || cfg.sourcePresetName || PRESET_SOURCE_AUTO).trim();
+  const rawKey = String(sourceKey || cfg.sourcePresetName || PRESET_SOURCE_BUILTIN).trim();
 
   let key = rawKey;
   if (rawKey === PRESET_SOURCE_AUTO || !rawKey) {
     const resolved = resolveEffectivePresetSource(ctx, cfg, settings, taskType);
     key = resolved.effectiveKey;
+  }
+
+  if (key === PRESET_SOURCE_BUILTIN) {
+    return BUILTIN_PRESET_DATA;
   }
 
   if (key === PRESET_SOURCE_UPLOADED) {
@@ -556,13 +598,29 @@ export function classifyPresetEntry(entry, slot = 'before') {
     return { category: 'rp', categoryLabel: '扮演与抢话限制' };
   }
 
+  // 2.5 显式破限/破甲、防注入、不截断与破限回应配合轮次优先归类为破限/破甲（避免被误归为普通文风或通用规范）
+  if (
+    slot === 'pre_history' ||
+    /破限|破甲|jailbreak|防注入|夜钟|誊录协议|不截断|格式钉尾|破限回应|配合·|底册|落笔前四问|断稿·接笔/i.test(
+      rawName
+    ) ||
+    /<(?:nibelungen_seal|transcription_protocol|night_bell|completion_gate|format_gate|cast_register|scribe_stance|pick_up_pen|pen_check)\b/i.test(
+      content
+    )
+  ) {
+    return {
+      category: 'jb',
+      categoryLabel: slot === 'pre_history' ? '破限回应' : '破限/破甲',
+    };
+  }
+
   // 3. 后置或深度槽位的 Assistant 引导轮次（当原预设已启用时默认自动保留）
   if (role === 'assistant' && isPostOrDepth) {
     return { category: 'prefill', categoryLabel: '后置引导 (Assistant)' };
   }
 
   // 4. 构思思维链
-  if (/<think|<cot|<thought|思维链|思考过程|构思推演|step-by-step reasoning/i.test(combinedLower)) {
+  if (/<think|<cot|<thought|<erii_draft|思维链|草稿骨架|思考过程|构思推演|step-by-step reasoning/i.test(combinedLower)) {
     return { category: 'cot', categoryLabel: '构思思维链' };
   }
 
@@ -577,7 +635,7 @@ export function classifyPresetEntry(entry, slot = 'before') {
 
   // 6. 虚构创作声明
   if (/jailbreak|jb|破限|免责|虚构创作|限制解除|审查|uncensored|policy|content warning/i.test(combinedLower)) {
-    return { category: 'jb', categoryLabel: '创作免责' };
+    return { category: 'jb', categoryLabel: '破限/免责' };
   }
 
   // 7. 其他自定义命名通用写作条目
@@ -616,6 +674,7 @@ export function parsePresetPromptEntries(presetData) {
   const visitedIds = new Set();
   const orderedRaw = [];
   let passedChatHistory = false;
+  let passedContextMarkers = false;
 
   if (hasExplicitOrder) {
     for (const item of activeOrderList) {
@@ -625,6 +684,9 @@ export function parsePresetPromptEntries(presetData) {
         passedChatHistory = true;
         visitedIds.add(id);
         continue;
+      }
+      if (CONTEXT_MARKER_IDS.has(id) && !passedChatHistory) {
+        passedContextMarkers = true;
       }
       if (visitedIds.has(id)) continue;
       visitedIds.add(id);
@@ -640,6 +702,7 @@ export function parsePresetPromptEntries(presetData) {
             ? Boolean(promptObj.enabled)
             : true,
         afterHistory: passedChatHistory,
+        afterContextMarkers: !passedChatHistory && passedContextMarkers,
       });
     }
   }
@@ -656,12 +719,16 @@ export function parsePresetPromptEntries(presetData) {
         ? Boolean(promptObj.enabled)
         : true,
       afterHistory: false,
+      afterContextMarkers: false,
     });
   }
 
   const entries = [];
   let orderSeq = 0;
-  for (const { promptObj, presetEnabled, afterHistory } of orderedRaw) {
+  let currentSection = '';
+  let currentSectionExclusive = false;
+
+  for (const { promptObj, presetEnabled, afterHistory, afterContextMarkers } of orderedRaw) {
     const id = String(promptObj.identifier);
     const isPureMarker =
       Boolean(promptObj.marker) || (BUILTIN_MARKER_IDS.has(id) && !String(promptObj.content || '').trim());
@@ -669,11 +736,20 @@ export function parsePresetPromptEntries(presetData) {
     if (BUILTIN_MARKER_IDS.has(id) && promptObj.marker !== false) continue;
 
     const rawContent = String(promptObj.content || '').trim();
-    if (!rawContent) continue;
+    if (!rawContent) {
+      // 空内容非 Marker 条目在大型模块化预设中通常用作分区标题（如「━━ 视角（互斥）━━」）
+      const dividerName = String(promptObj.name || '').trim();
+      if (dividerName && !/^agent\s/i.test(dividerName)) {
+        currentSection = dividerName.replace(/^[━─═\s]+|[━─═\s]+$/g, '').trim() || dividerName;
+        currentSectionExclusive = /互斥/.test(currentSection);
+      }
+      continue;
+    }
 
     // SillyTavern Chat Completion 槽位协议：
     // injection_position === 1 为相对历史末尾按深度插入（injection_depth >= 2 为中远层、1 为紧邻当前指令前、0 为最末尾）
-    // injection_position === 0（或未设）为按 prompt_order 相对 chatHistory 前置或后置排列
+    // injection_position === 0（或未设）为按 prompt_order 相对资料区 Marker 与 chatHistory 排列：
+    //   before（资料区之前） -> [资料区背景/世界书] -> pre_history（资料区之后、chatHistory 之前的破限回应/配合轮次） -> chatHistory -> after（历史后置）
     const isAbsoluteDepth = Number(promptObj.injection_position) === 1;
     const rawDepth = Number(promptObj.injection_depth);
     const injectionDepth = Number.isFinite(rawDepth) ? Math.max(0, Math.floor(rawDepth)) : 4;
@@ -696,17 +772,35 @@ export function parsePresetPromptEntries(presetData) {
     } else if (afterHistory) {
       slot = 'after';
       slotLabel = '后置';
+    } else if (afterContextMarkers) {
+      slot = 'pre_history';
+      slotLabel = '历史前';
     }
 
     const role = ['system', 'user', 'assistant'].includes(promptObj.role) ? promptObj.role : 'system';
     const { category, categoryLabel } = classifyPresetEntry(promptObj, slot);
 
+    // 识别纯变量赋值型模块化开关条目（运行后仅写入 sandbox setvar，不直接产出独立消息）
+    const nonMacroResidual = rawContent
+      .replace(/\{\{(?:\/\/[\s\S]*?|trim|noop)\}\}/gi, '')
+      .replace(/\{\{(?:set|add|inc|dec|delete|flush)(?:global)?var::[\s\S]*?\}\}/gi, '')
+      .trim();
+    const isVarOnly = !nonMacroResidual && /\{\{(?:set|add|inc|dec|delete|flush)(?:global)?var::/i.test(rawContent);
+
+    const entryName = String(promptObj.name || id).trim();
+    const bundleMatch = /〖(.+?)〗/.exec(entryName);
+    const bundleKey = bundleMatch ? bundleMatch[1].trim() : '';
+
     entries.push({
       identifier: id,
-      name: String(promptObj.name || id).trim(),
+      name: entryName,
       role,
       slot,
       slotLabel,
+      sectionName: currentSection,
+      isMutuallyExclusive: currentSectionExclusive,
+      bundleKey,
+      isVarOnly,
       isAbsoluteDepth,
       injectionDepth,
       injectionOrder,
@@ -757,11 +851,66 @@ export function createPresetMacroSandbox(ctx = null) {
   return { local, global };
 }
 
-function evaluateSingleVarMacroBody(inner, sandbox) {
+function evaluateDiceRollExpr(expr) {
+  const cleaned = String(expr || '').trim().replace(/\s+/g, '');
+  const m = /^(\d*)d(\d+)([+-]\d+)?$/i.exec(cleaned);
+  if (!m) return null;
+  const count = Math.min(100, Math.max(1, m[1] ? Number(m[1]) : 1));
+  const sides = Math.min(1000000000, Math.max(1, Number(m[2])));
+  const mod = m[3] ? Number(m[3]) : 0;
+  if (!Number.isFinite(count) || !Number.isFinite(sides) || !Number.isFinite(mod)) return null;
+  let total = mod;
+  for (let i = 0; i < count; i++) {
+    total += Math.floor(Math.random() * sides) + 1;
+  }
+  return String(total);
+}
+
+function formatCurrentLocalTimeParts() {
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const y = now.getFullYear();
+  const mo = pad2(now.getMonth() + 1);
+  const d = pad2(now.getDate());
+  const h = pad2(now.getHours());
+  const mi = pad2(now.getMinutes());
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  return {
+    date: `${y}-${mo}-${d}`,
+    isodate: `${y}-${mo}-${d}`,
+    time: `${h}:${mi}`,
+    isotime: `${h}:${mi}:${pad2(now.getSeconds())}`,
+    weekday: weekdays[now.getDay()] || '',
+  };
+}
+
+function evaluateSingleVarMacroBody(inner, sandbox, evalOpts = null) {
   if (inner.startsWith('//')) return '';
   const trimmed = inner.trim();
-  if (/^noop$/i.test(trimmed)) return '';
-  if (/^trim$/i.test(trimmed)) return '{{trim}}';
+  const lowerTrimmed = trimmed.toLowerCase();
+  if (lowerTrimmed === 'noop') return '';
+  if (lowerTrimmed === 'trim') return '{{trim}}';
+  if (lowerTrimmed === 'newline') return '\n';
+  if (lowerTrimmed === 'space') return ' ';
+
+  const readOnlyVars = Boolean(evalOpts?.readOnlyVars);
+
+  // {{roll 1d999999}} / {{roll:1d20+3}} / {{roll::1d100}}
+  const rollMatch = /^roll(?:::+|:|\s+)([\s\S]+)$/i.exec(trimmed);
+  if (rollMatch) {
+    const rolled = evaluateDiceRollExpr(rollMatch[1]);
+    if (rolled !== null) return rolled;
+  }
+
+  // {{random::a::b::c}} / {{random:a,b,c}} / {{pick::a::b::c}}
+  const randMatch = /^(random|pick)(::|:)([\s\S]+)$/i.exec(trimmed);
+  if (randMatch) {
+    const sep = randMatch[2] === '::' ? '::' : ',';
+    const rawItems = randMatch[3].split(sep);
+    const items = rawItems.length > 0 ? rawItems : [''];
+    const picked = items[Math.floor(Math.random() * items.length)];
+    return String(picked ?? '');
+  }
 
   const m = /^\s*([a-zA-Z_]+)::([\s\S]*)$/.exec(inner);
   if (!m) return `{{${inner}}}`;
@@ -770,50 +919,58 @@ function evaluateSingleVarMacroBody(inner, sandbox) {
   const rest = m[2];
 
   if (op === 'setvar' || op === 'setglobalvar') {
-    const sep = rest.indexOf('::');
-    const key = (sep === -1 ? rest : rest.slice(0, sep)).trim();
-    const val = sep === -1 ? '' : rest.slice(sep + 2);
-    if (key) (op === 'setglobalvar' ? sandbox.global : sandbox.local).set(key, val);
+    if (!readOnlyVars) {
+      const sep = rest.indexOf('::');
+      const key = (sep === -1 ? rest : rest.slice(0, sep)).trim();
+      const val = sep === -1 ? '' : rest.slice(sep + 2);
+      if (key) (op === 'setglobalvar' ? sandbox.global : sandbox.local).set(key, val);
+    }
     return '';
   }
 
   if (op === 'addvar' || op === 'addglobalvar') {
-    const sep = rest.indexOf('::');
-    const key = (sep === -1 ? rest : rest.slice(0, sep)).trim();
-    const delta = sep === -1 ? '' : rest.slice(sep + 2);
-    if (key) {
-      const map = op === 'addglobalvar' ? sandbox.global : sandbox.local;
-      const prev = map.has(key) ? String(map.get(key)) : '';
-      if (
-        prev !== '' &&
-        delta.trim() !== '' &&
-        !Number.isNaN(Number(prev)) &&
-        !Number.isNaN(Number(delta))
-      ) {
-        map.set(key, String(Number(prev) + Number(delta)));
-      } else {
-        map.set(key, prev + delta);
+    if (!readOnlyVars) {
+      const sep = rest.indexOf('::');
+      const key = (sep === -1 ? rest : rest.slice(0, sep)).trim();
+      const delta = sep === -1 ? '' : rest.slice(sep + 2);
+      if (key) {
+        const map = op === 'addglobalvar' ? sandbox.global : sandbox.local;
+        const prev = map.has(key) ? String(map.get(key)) : '';
+        if (
+          prev !== '' &&
+          delta.trim() !== '' &&
+          !Number.isNaN(Number(prev)) &&
+          !Number.isNaN(Number(delta))
+        ) {
+          map.set(key, String(Number(prev) + Number(delta)));
+        } else {
+          map.set(key, prev + delta);
+        }
       }
     }
     return '';
   }
 
   if (op === 'incvar' || op === 'incglobalvar') {
-    const key = rest.trim();
-    if (key) {
-      const map = op === 'incglobalvar' ? sandbox.global : sandbox.local;
-      const cur = Number(map.get(key) || 0);
-      map.set(key, String((Number.isNaN(cur) ? 0 : cur) + 1));
+    if (!readOnlyVars) {
+      const key = rest.trim();
+      if (key) {
+        const map = op === 'incglobalvar' ? sandbox.global : sandbox.local;
+        const cur = Number(map.get(key) || 0);
+        map.set(key, String((Number.isNaN(cur) ? 0 : cur) + 1));
+      }
     }
     return '';
   }
 
   if (op === 'decvar' || op === 'decglobalvar') {
-    const key = rest.trim();
-    if (key) {
-      const map = op === 'decglobalvar' ? sandbox.global : sandbox.local;
-      const cur = Number(map.get(key) || 0);
-      map.set(key, String((Number.isNaN(cur) ? 0 : cur) - 1));
+    if (!readOnlyVars) {
+      const key = rest.trim();
+      if (key) {
+        const map = op === 'decglobalvar' ? sandbox.global : sandbox.local;
+        const cur = Number(map.get(key) || 0);
+        map.set(key, String((Number.isNaN(cur) ? 0 : cur) - 1));
+      }
     }
     return '';
   }
@@ -824,27 +981,34 @@ function evaluateSingleVarMacroBody(inner, sandbox) {
     op === 'deleteglobalvar' ||
     op === 'flushglobalvar'
   ) {
-    const key = rest.trim();
-    if (key) {
-      const map = op.includes('global') ? sandbox.global : sandbox.local;
-      map.delete(key);
+    if (!readOnlyVars) {
+      const key = rest.trim();
+      if (key) {
+        const map = op.includes('global') ? sandbox.global : sandbox.local;
+        map.delete(key);
+      }
     }
     return '';
   }
 
   if (op === 'getvar' || op === 'getglobalvar') {
     const key = rest.trim();
-    const map = op === 'getglobalvar' ? sandbox.global : sandbox.local;
-    return map.has(key) ? String(map.get(key)) : '';
+    const isGlobal = op === 'getglobalvar';
+    const map = isGlobal ? sandbox.global : sandbox.local;
+    const val = map.has(key) ? String(map.get(key)) : '';
+    if (evalOpts?.readLog && key) {
+      evalOpts.readLog.push({ key, isGlobal, valAtRead: val });
+    }
+    return val;
   }
 
   return `{{${inner}}}`;
 }
 
 /**
- * 线性栈平衡解析嵌套宏（支持多行值与嵌套 {{setvar::k::{{getvar::other}}...{{char}}}}），保留非变量宏交由后续标准参数展开
+ * 线性栈平衡解析嵌套宏（支持多行值、{{random}}/{{pick}}/{{roll}} 与嵌套 {{setvar::k::{{getvar::other}}...{{char}}}}）
  */
-export function evaluateSandboxMacrosInText(input, sandbox) {
+export function evaluateSandboxMacrosInText(input, sandbox, evalOpts = null) {
   const str = String(input ?? '');
   if (!str.includes('{{')) return str;
   const sb = sandbox || createPresetMacroSandbox(null);
@@ -859,7 +1023,7 @@ export function evaluateSandboxMacrosInText(input, sandbox) {
     }
     if (str[i] === '}' && str[i + 1] === '}' && stack.length > 1) {
       const innerEvaluated = stack.pop().join('');
-      const resolved = evaluateSingleVarMacroBody(innerEvaluated, sb);
+      const resolved = evaluateSingleVarMacroBody(innerEvaluated, sb, evalOpts);
       stack[stack.length - 1].push(resolved);
       i += 2;
       continue;
@@ -875,26 +1039,60 @@ export function evaluateSandboxMacrosInText(input, sandbox) {
   return stack[0].join('');
 }
 
-export function cleanPresetMacros(rawText, ctx = null, book = null, macroSandbox = null) {
+export function cleanPresetMacros(
+  rawText,
+  ctx = null,
+  book = null,
+  macroSandbox = null,
+  runtimeContext = null
+) {
   let text = String(rawText ?? '');
   if (!text.trim()) return '';
 
-  // 第一步：在隔离的内存变量沙盒中真实执行注释剥离与 setvar / addvar / incvar / decvar / getvar（含跨行与嵌套）
+  // 第一步：在隔离的内存变量沙盒中真实执行注释剥离、随机/骰子宏与 setvar/getvar 链（含跨行与嵌套）
   const sb = macroSandbox || createPresetMacroSandbox(ctx);
-  text = evaluateSandboxMacrosInText(text, sb);
+  text = evaluateSandboxMacrosInText(text, sb, runtimeContext?.evalOpts || null);
   if (!text.trim()) return '';
 
-  // 第二步：展开 {{char}} / {{user}} / {{time}} 等常规无副作用宏
+  // 第二步：优先将 {{lastUserMessage}} / {{lastCharMessage}} 绑定到工作台本轮真实的续写指令与上文（绝不被无关主聊天记录劫持）
+  if (/\{\{lastUserMessage\}\}/i.test(text)) {
+    const turnInput = String(runtimeContext?.taskInput || '').trim();
+    text = text.replace(/\{\{lastUserMessage\}\}/gi, turnInput || '请紧接上文自然续写下一段小说正文。');
+  }
+  if (/\{\{lastCharMessage\}\}/i.test(text)) {
+    const recentProse = String(runtimeContext?.lastProse || '').trim();
+    if (recentProse) {
+      text = text.replace(/\{\{lastCharMessage\}\}/gi, recentProse.slice(-1200));
+    }
+  }
+
+  // 第三步：展开 {{char}} / {{user}} / {{time}} / {{date}} 等常规无副作用宏
   if (typeof ctx?.substituteParams === 'function') {
     try {
       text = ctx.substituteParams(text);
     } catch {
       // ignore if ST macro context is incomplete
     }
-  } else {
+  }
+
+  // 第四步：兜底展开未由酒馆 substituteParams 处理的常见时间/角色/随机宏（兼容离线上传 JSON 与独立单测）
+  if (text.includes('{{')) {
     const fallbackChar = ctx?.characters?.[ctx?.characterId]?.name || book?.bookTitle || '主角';
     const fallbackUser = ctx?.name1 || '读者';
-    text = text.replace(/\{\{char\}\}/gi, fallbackChar).replace(/\{\{user\}\}/gi, fallbackUser);
+    const tp = formatCurrentLocalTimeParts();
+    text = text
+      .replace(/\{\{char\}\}/gi, fallbackChar)
+      .replace(/\{\{user\}\}/gi, fallbackUser)
+      .replace(/\{\{date\}\}/gi, tp.date)
+      .replace(/\{\{isodate\}\}/gi, tp.isodate)
+      .replace(/\{\{time\}\}/gi, tp.time)
+      .replace(/\{\{isotime\}\}/gi, tp.isotime)
+      .replace(/\{\{weekday\}\}/gi, tp.weekday)
+      .replace(/\{\{newline\}\}/gi, '\n')
+      .replace(/\{\{space\}\}/gi, ' ');
+    if (/\{\{(?:random|pick|roll)/i.test(text)) {
+      text = evaluateSandboxMacrosInText(text, sb, { readOnlyVars: true });
+    }
   }
 
   text = text
@@ -1337,7 +1535,14 @@ function mergePrefillSegments(segments) {
   return cleaned.join('\n');
 }
 
-export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskType = 'continue' }) {
+export function collectBorrowedPresetPayload({
+  ctx,
+  settings,
+  book = null,
+  taskType = 'continue',
+  taskInput = '',
+  lastProse = '',
+}) {
   const emptyPayload = {
     active: false,
     hasPromptEntries: false,
@@ -1345,6 +1550,7 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     viaRouteProfile: false,
     replaceBaseSystem: false,
     beforeMessages: [],
+    preHistoryMessages: [],
     depthDeepMessages: [],
     depthNearMessages: [],
     afterMessages: [],
@@ -1374,10 +1580,15 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
   const selectedSet = new Set(entryIds);
   const chosenEntries = entries.filter((e) => selectedSet.has(e.identifier));
 
-  // 按 SillyTavern 协议四段槽位排序：
-  // 1) before：保持 prompt_order 原序
+  // 按 SillyTavern 协议五段槽位排序：
+  // 1) before：资料区之前（保持 prompt_order 原序）
   const beforeRaw = chosenEntries
     .filter((e) => e.slot === 'before')
+    .sort((a, b) => a.orderSeq - b.orderSeq);
+
+  // 1.5) pre_history：资料区 Marker 之后、chatHistory 之前的破限回应/多轮配合对话（保持 prompt_order 原序）
+  const preHistoryRaw = chosenEntries
+    .filter((e) => e.slot === 'pre_history')
     .sort((a, b) => a.orderSeq - b.orderSeq);
 
   // 2) depth_deep (injection_position=1, depth>=2)：深度越大越靠前（离最新输入越远），同深度按 injection_order 升序、orderSeq 升序
@@ -1409,13 +1620,41 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
       return a.orderSeq - b.orderSeq;
     });
 
-  // v2.1.4：创建单次请求共享的内存变量沙盒，先严格按原预设 prompt_order 顺序跑完所有已启用条目的 setvar/getvar 链
+  // v4.2.2：创建单次请求共享的内存变量沙盒，先严格按原预设 prompt_order 顺序跑完所有已启用条目的 setvar/getvar 链；
+  // 若某条目读取的跨条目变量被后续条目覆盖（如严格破限在后方覆写 seal_line），以只读模式安全回填最终变量值，绝不重复触发增减宏。
   const macroSandbox = createPresetMacroSandbox(ctx);
+  const baseRuntimeCtx = {
+    taskInput: String(taskInput || ''),
+    lastProse: String(lastProse || ''),
+  };
   const preEvaluatedById = new Map();
+  const entryReadLogs = new Map();
   const orderedForMacroEval = [...chosenEntries].sort((a, b) => a.orderSeq - b.orderSeq);
   for (const entry of orderedForMacroEval) {
-    const evaluatedText = cleanPresetMacros(entry.content, ctx, book, macroSandbox);
+    const readLog = [];
+    const evaluatedText = cleanPresetMacros(entry.content, ctx, book, macroSandbox, {
+      ...baseRuntimeCtx,
+      evalOpts: { readLog },
+    });
     preEvaluatedById.set(entry.identifier, evaluatedText);
+    if (readLog.length > 0) {
+      entryReadLogs.set(entry.identifier, { entry, readLog });
+    }
+  }
+
+  for (const { entry, readLog } of entryReadLogs.values()) {
+    const hasLaterOverride = readLog.some(({ key, isGlobal, valAtRead }) => {
+      const map = isGlobal ? macroSandbox.global : macroSandbox.local;
+      const finalVal = map.has(key) ? String(map.get(key)) : '';
+      return finalVal !== valAtRead;
+    });
+    if (hasLaterOverride) {
+      const refreshedText = cleanPresetMacros(entry.content, ctx, book, macroSandbox, {
+        ...baseRuntimeCtx,
+        evalOpts: { readOnlyVars: true },
+      });
+      preEvaluatedById.set(entry.identifier, refreshedText);
+    }
   }
 
   let totalWords = 0;
@@ -1436,6 +1675,7 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
   };
 
   const beforeMessages = toCleanedMsgs(beforeRaw);
+  const preHistoryMessages = toCleanedMsgs(preHistoryRaw);
   const depthDeepMessages = toCleanedMsgs(depthDeepRaw);
   const depthNearMessages = toCleanedMsgs(depthNearRaw);
   const afterMessages = toCleanedMsgs(afterRaw);
@@ -1450,14 +1690,21 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
   if (cfg.useAssistantPrefill) {
     const rawPrefill =
       cfg.customPrefillOverride !== null ? cfg.customPrefillOverride : assistantPrefill;
-    explicitPrefill = cleanPresetMacros(rawPrefill, ctx, book, macroSandbox);
+    explicitPrefill = cleanPresetMacros(rawPrefill, ctx, book, macroSandbox, {
+      ...baseRuntimeCtx,
+      evalOpts: { readOnlyVars: true },
+    });
     totalWords += countPlainChars(explicitPrefill);
   }
 
   const prefillText = mergePrefillSegments([...trailingAssistantParts, explicitPrefill]);
 
   const nonPrefillPromptCount =
-    beforeMessages.length + depthDeepMessages.length + depthNearMessages.length + afterMessages.length;
+    beforeMessages.length +
+    preHistoryMessages.length +
+    depthDeepMessages.length +
+    depthNearMessages.length +
+    afterMessages.length;
   const activeEntryCount = nonPrefillPromptCount + (prefillText ? 1 : 0);
   if (activeEntryCount === 0) {
     return emptyPayload;
@@ -1472,7 +1719,9 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
       ? sourceInfo.resolvedName
       : '';
   const presetApiName =
-    sourceInfo.effectiveKey !== PRESET_SOURCE_UPLOADED && sourceInfo.effectiveKey !== PRESET_SOURCE_LIVE
+    sourceInfo.effectiveKey !== PRESET_SOURCE_BUILTIN &&
+    sourceInfo.effectiveKey !== PRESET_SOURCE_UPLOADED &&
+    sourceInfo.effectiveKey !== PRESET_SOURCE_LIVE
       ? sourceInfo.effectiveKey
       : liveResolvedName;
 
@@ -1502,8 +1751,10 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     hasPromptEntries,
     isAutoSelected,
     viaRouteProfile: sourceInfo.viaRouteProfile,
+    isBuiltinPreset: Boolean(sourceInfo.isBuiltinPreset),
     replaceBaseSystem,
     beforeMessages,
+    preHistoryMessages,
     depthDeepMessages,
     depthNearMessages,
     afterMessages,
@@ -1521,7 +1772,14 @@ export function describePresetBridgeStatus(ctx, settings) {
   const cfg = normalizePresetBridgeConfig(settings?.presetBridge);
   const promptPayload = cfg.enabled
     ? collectBorrowedPresetPayload({ ctx, settings, book: null, taskType: 'continue' })
-    : { active: false, activeEntryCount: 0, replaceBaseSystem: false, viaRouteProfile: false, presetLabel: '' };
+    : {
+        active: false,
+        activeEntryCount: 0,
+        replaceBaseSystem: false,
+        viaRouteProfile: false,
+        isBuiltinPreset: false,
+        presetLabel: '',
+      };
 
   let activeRegexCount = 0;
   if (cfg.regexEnabled && cfg.selectedRegexIds.length > 0) {
@@ -1541,6 +1799,7 @@ export function describePresetBridgeStatus(ctx, settings) {
       regexCount: 0,
       replaceBaseSystem: false,
       viaRouteProfile: false,
+      isBuiltinPreset: false,
       presetLabel: '',
       label: '内置默认提示词(兜底)',
     };
@@ -1549,7 +1808,11 @@ export function describePresetBridgeStatus(ctx, settings) {
   const parts = [];
   if (promptCount > 0) parts.push(`${promptCount}词`);
   if (activeRegexCount > 0) parts.push(`${activeRegexCount}正则`);
-  const prefix = promptPayload.viaRouteProfile ? '配置档预设' : '酒馆预设';
+  const prefix = promptPayload.isBuiltinPreset
+    ? '内置破甲预设'
+    : promptPayload.viaRouteProfile
+    ? '配置档预设'
+    : '酒馆预设';
 
   return {
     active: true,
@@ -1557,6 +1820,7 @@ export function describePresetBridgeStatus(ctx, settings) {
     regexCount: activeRegexCount,
     replaceBaseSystem: Boolean(promptPayload.replaceBaseSystem),
     viaRouteProfile: Boolean(promptPayload.viaRouteProfile),
+    isBuiltinPreset: Boolean(promptPayload.isBuiltinPreset),
     presetLabel: promptPayload.presetLabel || '',
     label: `${prefix}(${parts.join('/')})`,
   };

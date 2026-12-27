@@ -1478,12 +1478,16 @@ body.ns-body-lock {
 .ns-cons-ch-hit-row:last-child { border-bottom: none; padding-bottom: 0; }
 .ns-cons-snippet-line { font-size: 11.5px; color: var(--ns-text-secondary); padding-left: 18px; }
 
-.ns-preset-entries-list { display: flex; flex-direction: column; gap: 5px; max-height: 260px; overflow-y: auto; }
+.ns-preset-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ns-preset-filter-bar .ns-input { flex: 1; min-width: 160px; }
+.ns-preset-entries-list { display: flex; flex-direction: column; gap: 5px; max-height: 360px; overflow-y: auto; }
+.ns-preset-section-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; margin-top: 4px; font-size: 11.5px; font-weight: 600; color: var(--ns-text-secondary); background: var(--ns-bg-input); border-left: 2.5px solid var(--ns-accent); border-radius: 3px; position: sticky; top: 0; z-index: 2; }
+.ns-preset-section-hdr:first-child { margin-top: 0; }
 .ns-preset-entry-row { background: var(--ns-bg-subtle); border: 1px solid var(--ns-border); border-radius: var(--ns-radius-sm); padding: 7px 9px; }
 .ns-preset-entry-row.ns-entry-checked { border-color: var(--ns-accent-border); background: var(--ns-accent-soft); }
 .ns-preset-entry-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ns-preset-entry-title-label { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; min-width: 0; }
-.ns-preset-entry-meta { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.ns-preset-entry-meta { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
 .ns-preset-entry-preview { margin-top: 6px; padding: 7px; background: var(--ns-bg-input); border-radius: 4px; font-size: 11.5px; color: var(--ns-text-secondary); white-space: pre-wrap; max-height: 150px; overflow-y: auto; }
 
 .ns-wi-diag-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--ns-bg-subtle); border-radius: 4px; }

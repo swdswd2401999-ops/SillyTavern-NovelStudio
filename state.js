@@ -30,8 +30,7 @@ import {
 } from './extractors.js';
 
 import {
-  PRESET_SOURCE_AUTO,
-  PRESET_SOURCE_LIVE,
+  PRESET_SOURCE_BUILTIN,
   DEFAULT_PRESET_BRIDGE_CONFIG,
   normalizePresetBridgeConfig,
   hydratePresetAssetsFromDB,
@@ -487,7 +486,7 @@ export function getSettings() {
   if (!store.taskProfileOverrides || typeof store.taskProfileOverrides !== 'object') {
     store.taskProfileOverrides = {};
   }
-  // v2.1.1 平滑升级：让旧版未自定义过预设开关的用户自动升级为「默认优先复用酒馆/配置档预设并隐去内置重复系统提示词」
+  // v2.1.1 平滑升级：让旧版未自定义过预设开关的用户自动升级为「默认优先启用破甲预设并隐去内置重复系统提示词」
   if (!store.presetDefaultReuseMigratedV211) {
     const rawPb = store.presetBridge && typeof store.presetBridge === 'object' ? store.presetBridge : {};
     const neverCustomized =
@@ -496,8 +495,8 @@ export function getSettings() {
     if (neverCustomized) {
       rawPb.enabled = true;
     }
-    if (!rawPb.sourcePresetName || rawPb.sourcePresetName === PRESET_SOURCE_LIVE) {
-      rawPb.sourcePresetName = PRESET_SOURCE_AUTO;
+    if (!rawPb.sourcePresetName) {
+      rawPb.sourcePresetName = PRESET_SOURCE_BUILTIN;
     }
     rawPb.systemPromptMode = 'replace_base';
     store.presetBridge = rawPb;

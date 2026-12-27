@@ -371,6 +371,20 @@ export function buildMainChatCompletionRequestData({
     payload.reasoning_effort = reasoningEffort;
   }
 
+  const verbosity = String(
+    (isLive ? oai.verbosity ?? preset.verbosity : preset.verbosity ?? oai.verbosity) || ''
+  ).trim();
+  if (verbosity && verbosity !== 'auto') {
+    payload.verbosity = verbosity;
+  }
+
+  const namesBehavior = isLive
+    ? readFiniteNum(oai.names_behavior, preset.names_behavior)
+    : readFiniteNum(preset.names_behavior, oai.names_behavior);
+  if (namesBehavior !== undefined) {
+    payload.names_behavior = Math.floor(namesBehavior);
+  }
+
   return payload;
 }
 
@@ -411,6 +425,9 @@ export function buildFinalMessagesAndRawPayload({
   }
 
   const before = Array.isArray(presetPayload.beforeMessages) ? presetPayload.beforeMessages : [];
+  const preHistory = Array.isArray(presetPayload.preHistoryMessages)
+    ? presetPayload.preHistoryMessages
+    : [];
   const depthDeep = Array.isArray(presetPayload.depthDeepMessages) ? presetPayload.depthDeepMessages : [];
   const depthNear = Array.isArray(presetPayload.depthNearMessages) ? presetPayload.depthNearMessages : [];
   const after = Array.isArray(presetPayload.afterMessages) ? presetPayload.afterMessages : [];
@@ -436,13 +453,36 @@ export function buildFinalMessagesAndRawPayload({
   const hasSegmentedLayout = Boolean(
     promptSegments &&
       typeof promptSegments === 'object' &&
-      (storyAssistant || depthDeep.length > 0 || depthNear.length > 0)
+      (storyAssistant || depthDeep.length > 0 || depthNear.length > 0 || preHistory.length > 0)
   );
 
   if (!hasSegmentedLayout) {
+    for (const m of preHistory) pushRoleMsg(m?.role || 'system', m?.content);
     for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
     for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
     pushRoleMsg('user', cleanUser);
+  } else if (preHistory.length > 0) {
+    // v4.2.2 原生酒馆破甲槽位对齐：
+    // 资料区背景（世界书/角色卡/记忆）落位在原预设 Marker 处（system），其后紧接「破限回应 / 配合」多轮对话，
+    // 破限确认结束后零打断直入 chatHistory（depth_deep -> 上文 assistant -> depth_near -> 本轮指令 user）
+    const bg = String(promptSegments.backgroundBlock || '').trim();
+    const recent = String(promptSegments.recentProseBlock || '').trim();
+    const task = String(promptSegments.taskBlock || '').trim();
+    if (bg) pushRoleMsg('system', bg);
+    for (const m of preHistory) pushRoleMsg(m?.role || 'system', m?.content);
+    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
+    if (storyAssistant) {
+      pushRoleMsg('assistant', storyAssistant);
+      for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+      pushRoleMsg('user', task || '请紧接上文自然续写下一段正文。');
+    } else if (recent && depthNear.length > 0) {
+      pushRoleMsg('user', recent);
+      for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+      pushRoleMsg('user', task || cleanUser);
+    } else {
+      for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+      pushRoleMsg('user', [recent, task].filter(Boolean).join('\n\n') || cleanUser);
+    }
   } else if (storyAssistant) {
     // v3.0 沉浸续接布局：背景档案(user) -> depth_deep -> 紧邻上文原文(assistant) -> depth_near -> 极简导演指令(user)
     const bg = String(promptSegments.backgroundBlock || '').trim();
@@ -503,6 +543,7 @@ export function buildFinalMessagesAndRawPayload({
 
   // 同时构建供不支持多消息数组的旧版后端（如纯文本补全 generateRaw 回退）使用的保序扁平载荷
   const beforeBlocks = before.map((m) => String(m?.content || '').trim()).filter(Boolean);
+  const preHistoryBlocks = preHistory.map((m) => String(m?.content || '').trim()).filter(Boolean);
   const depthDeepBlocks = depthDeep.map((m) => String(m?.content || '').trim()).filter(Boolean);
   const depthNearBlocks = depthNear.map((m) => String(m?.content || '').trim()).filter(Boolean);
   const afterBlocks = after.map((m) => String(m?.content || '').trim()).filter(Boolean);
@@ -516,11 +557,13 @@ export function buildFinalMessagesAndRawPayload({
     const bg = String(promptSegments.backgroundBlock || '').trim();
     const recent = storyAssistant || String(promptSegments.recentProseBlock || '').trim();
     const task = String(promptSegments.taskBlock || '').trim();
-    rawPrompt = [bg, ...depthDeepBlocks, recent, ...depthNearBlocks, task, ...afterBlocks]
+    rawPrompt = [bg, ...preHistoryBlocks, ...depthDeepBlocks, recent, ...depthNearBlocks, task, ...afterBlocks]
       .filter(Boolean)
       .join('\n\n');
   } else {
-    rawPrompt = [...depthDeepBlocks, ...depthNearBlocks, cleanUser, ...afterBlocks].filter(Boolean).join('\n\n');
+    rawPrompt = [...preHistoryBlocks, ...depthDeepBlocks, ...depthNearBlocks, cleanUser, ...afterBlocks]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   return {

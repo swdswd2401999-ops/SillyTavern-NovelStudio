@@ -9,27 +9,72 @@ import { getSummaryDetailPreset } from './utils.js';
 
 export const DEFAULT_BOILERPLATE_STYLE = '第三人称叙事，细节扎实，人物言行符合逻辑，避免总结性套话。';
 
+const REASONING_TAG_PATTERN = '(?:think|thinking|thought|erii_think|erii_draft)';
+const AUX_META_TAG_PATTERN =
+  '(?:disclaimer|UpdateVariable|options|erii_whisper|erii_theater|erii_memo|erii_outro|erii_companion|scene_card)';
+
 export function stripReasoningAndFences(rawText) {
   let out = String(rawText ?? '');
-  out = out
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
-    .replace(/<thought>[\s\S]*?<\/thought>/gi, '');
 
-  if (/<\/(?:think|thinking|thought)>/i.test(out)) {
-    out = out.replace(/^[\s\S]*?<\/(?:think|thinking|thought)>/i, '');
+  // 1. 剥离成对思考/草稿块（兼容 <think> / <thinking> / <thought> / <erii_think> / <erii_draft>）
+  out = out.replace(
+    new RegExp(`<(${REASONING_TAG_PATTERN})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, 'gi'),
+    ''
+  );
+
+  // 2. 兼容由 Assistant Prefill 半开闭引发的孤立闭合标签（如预填开了 <erii_draft> 或 <think>）
+  const orphanCloseRx = new RegExp(`<\\/${REASONING_TAG_PATTERN}>`, 'i');
+  if (orphanCloseRx.test(out)) {
+    out = out.replace(new RegExp(`^[\\s\\S]*?<\\/${REASONING_TAG_PATTERN}>`, 'i'), '');
   }
+
+  // 3. 若末尾残留未闭合的思考/草稿块（被 max_tokens 截断），且前方已有正文则安全裁除
+  const unclosedReasonRx = new RegExp(`<${REASONING_TAG_PATTERN}\\b[^>]*>[\\s\\S]*$`, 'i');
+  if (unclosedReasonRx.test(out)) {
+    const beforeReason = out.replace(unclosedReasonRx, '').trim();
+    if (beforeReason) out = beforeReason;
+  }
+
+  // 4. 剥离预设附带的非正文功能/印记区块（完成印记、选项栏、时空页眉、小剧场、悄悄话、备忘、变量更新块）
+  out = out.replace(
+    new RegExp(`<(${AUX_META_TAG_PATTERN})\\b[^>]*>[\\s\\S]*?<\\/\\1>\\s*`, 'gi'),
+    ''
+  );
+  // 清理被截断的尾随未闭合完成印记或变量块
+  out = out.replace(
+    new RegExp(`<(${AUX_META_TAG_PATTERN})\\b[^>]*>[\\s\\S]*$`, 'gi'),
+    ''
+  );
 
   out = out.trim();
 
-  const contentMatch = out.match(/^<content>\s*([\s\S]*?)\s*<\/content>$/i);
-  if (contentMatch) {
-    out = contentMatch[1].trim();
-  } else if (/^[\s\S]+<\/content>\s*$/i.test(out) && !/<content>/i.test(out)) {
-    out = out.replace(/<\/content>\s*$/i, '').trim();
+  // 5. 若包含 <content> 正文包裹标签，精准解包正文并温和保留故事内载体（<paper> / <meanwhile>）纯文本
+  const contentBlocks = [...out.matchAll(/<content\b[^>]*>([\s\S]*?)<\/content>/gi)]
+    .map((m) => String(m[1] || '').trim())
+    .filter(Boolean);
+  if (contentBlocks.length > 0) {
+    const storyParts = [...contentBlocks];
+    const outsideContent = out.replace(/<content\b[^>]*>[\s\S]*?<\/content>/gi, '');
+    for (const m of outsideContent.matchAll(/<(paper|meanwhile)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+      const inner = String(m[2] || '').trim();
+      if (inner) storyParts.push(inner);
+    }
+    out = storyParts.join('\n\n');
+  } else {
+    // 兼容半开闭 <content> 或孤立 </content>，以及无 <content> 包裹时的 <paper>/<meanwhile>
+    out = out
+      .replace(/^\s*<content\b[^>]*>\s*/i, '')
+      .replace(/\s*<\/content>\s*$/i, '')
+      .replace(/<(paper|meanwhile)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _t, inner) => String(inner || '').trim());
   }
 
-  out = out.replace(/^```(?:json|markdown|txt|text)?\s*\n?/i, '').replace(/\n?```\s*$/i, '');
+  // 清理零散残留空标签
+  out = out.replace(/<\/?(?:erii_draft|erii_think|erii_companion|erii_outro|content)>/gi, '');
+
+  out = out
+    .replace(/^```(?:json|markdown|txt|text)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+    .replace(/\n{3,}/g, '\n\n');
   return out.trim();
 }
 

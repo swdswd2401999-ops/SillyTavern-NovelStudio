@@ -253,7 +253,14 @@ export async function callTavernLLM(
   const effectivePresetPayload =
     presetPayload !== null && presetPayload !== undefined
       ? presetPayload
-      : collectBorrowedPresetPayload({ ctx, settings, book, taskType });
+      : collectBorrowedPresetPayload({
+          ctx,
+          settings,
+          book,
+          taskType,
+          taskInput: String(promptSegments?.taskBlock || prompt || '').slice(0, 1200),
+          lastProse: String(promptSegments?.storyAssistantBlock || '').slice(-1200),
+        });
 
   try {
     return await executeRoutedLLMRequest({
@@ -393,11 +400,23 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const { combinedMemoryBlock, recalledChapters } = memResult;
 
   const { threadsPromptBlock } = collectPlotThreadsPromptBlock(book, chapter.id, settings.injectPlotThreads);
+  const activeBeatsEarly = Array.isArray(chapter.beats) ? chapter.beats.filter((b) => !b.done) : [];
+  const turnDirectiveForMacro = [
+    chapter.nextBeat?.trim() || activeBeatsEarly[0]?.text || '',
+    chapter.outline?.trim() ? `本章细纲：${chapter.outline.trim()}` : '',
+    String(options?.retryFeedback || '').trim()
+      ? `额外修正：${String(options.retryFeedback).trim()}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n') || `续写《${book.bookTitle || '当前小说'}》${chapter.title || ''}`;
   const presetPayload = collectBorrowedPresetPayload({
     ctx,
     settings,
     book,
     taskType: 'continue',
+    taskInput: turnDirectiveForMacro,
+    lastProse: recentTextJoined,
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   // v2.1.1：预设接管时不仅隐去内置 DEFAULT_SYSTEM_PROMPT，若本书文风未做自定义修改也一并隐去默认套话，仅保留用户手写/提炼的专属文风
@@ -544,6 +563,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const presetJoinedText = presetPayload.active
     ? [
         ...presetPayload.beforeMessages.map((m) => m.content),
+        ...(presetPayload.preHistoryMessages || []).map((m) => m.content),
         ...(presetPayload.depthDeepMessages || []).map((m) => m.content),
         ...(presetPayload.depthNearMessages || []).map((m) => m.content),
         ...presetPayload.afterMessages.map((m) => m.content),
@@ -596,6 +616,8 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
     settings,
     book,
     taskType: 'rewrite',
+    taskInput: instruction?.trim() || '润色改写选中段落正文，保持剧情连贯与文风一致。',
+    lastProse: targetText || beforeContext,
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   const { systemVoiceBlock, promptVoiceSampleBlock } = collectVoiceAnchorBlocks(book, {
@@ -703,6 +725,7 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
   const presetJoinedText = presetPayload.active
     ? [
         ...presetPayload.beforeMessages.map((m) => m.content),
+        ...(presetPayload.preHistoryMessages || []).map((m) => m.content),
         ...(presetPayload.depthDeepMessages || []).map((m) => m.content),
         ...(presetPayload.depthNearMessages || []).map((m) => m.content),
         ...presetPayload.afterMessages.map((m) => m.content),
@@ -746,6 +769,8 @@ export async function buildInlineInsertRequest(book, chapter, cursorPos, instruc
     settings,
     book,
     taskType: 'continue',
+    taskInput: instruction?.trim() || '在光标处自然插入过渡或细节描写正文。',
+    lastProse: beforeCursor,
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   const { systemVoiceBlock, promptVoiceSampleBlock } = collectVoiceAnchorBlocks(book, {

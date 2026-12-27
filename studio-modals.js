@@ -40,7 +40,7 @@ import {
 } from './extractors.js';
 
 import {
-  PRESET_SOURCE_AUTO,
+  PRESET_SOURCE_BUILTIN,
   PRESET_SOURCE_UPLOADED,
   normalizePresetBridgeConfig,
   resolveEffectivePresetSource,
@@ -715,6 +715,15 @@ export function buildDrawerModalElement() {
                   <button id="ns-preset-clear-sel-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">清空</button>
                 </div>
                 <span id="ns-preset-stats-text" style="font-size:12px; color:var(--ns-text-muted);"></span>
+              </div>
+              <div class="ns-preset-filter-bar">
+                <input id="ns-preset-search-input" class="ns-input" type="text" placeholder="检索词条名称、分组名或关键词..." />
+                <label class="ns-inline-check" style="font-size:12px; flex-shrink:0;">
+                  <input id="ns-preset-only-jb-cb" type="checkbox" /> 仅看破限
+                </label>
+                <label class="ns-inline-check" style="font-size:12px; flex-shrink:0;">
+                  <input id="ns-preset-only-enabled-cb" type="checkbox" /> 仅看已启用
+                </label>
               </div>
               <div id="ns-preset-entries-list" class="ns-preset-entries-list"></div>
               <div class="ns-card ns-stack-sm">
@@ -2036,7 +2045,7 @@ export function renderPresetBridgePane(autoRec = false) {
   if (emitHookCb) emitHookCb.checked = Boolean(cfg.emitPromptReadyEvent);
 
   const { options } = listTavernPresets(ctx, cfg, settings);
-  if (!options.some((o) => o.value === cfg.sourcePresetName)) cfg.sourcePresetName = options[0]?.value || PRESET_SOURCE_AUTO;
+  if (!options.some((o) => o.value === cfg.sourcePresetName)) cfg.sourcePresetName = options[0]?.value || PRESET_SOURCE_BUILTIN;
   sourceSel.innerHTML = options
     .map((o) => `<option value="${escapeHtml(o.value)}" ${o.value === cfg.sourcePresetName ? 'selected' : ''}>${escapeHtml(o.label)}</option>`)
     .join('');
@@ -2085,40 +2094,117 @@ export function renderPresetBridgePane(autoRec = false) {
       : '当前无可用预设条目';
   }
 
-  entriesListEl.innerHTML = entries.length
-    ? entries
-        .map((e) => {
-          const isChecked = selSet.has(e.identifier);
-          const isExp = runtimeState.expandedPresetIds.has(e.identifier);
-          return `
-            <div class="ns-preset-entry-row ${isChecked ? 'ns-entry-checked' : ''}">
-              <div class="ns-preset-entry-head">
-                <label class="ns-preset-entry-title-label">
-                  <input type="checkbox" class="ns-preset-entry-cb" data-peid="${escapeHtml(e.identifier)}" ${isChecked ? 'checked' : ''} />
-                  <span>${escapeHtml(e.name)}</span>
-                </label>
-                <div class="ns-preset-entry-meta">
-                  <span class="ns-pill-tag">${escapeHtml(e.slotLabel)}</span>
-                  <span class="ns-pill-tag">${escapeHtml(e.categoryLabel)}</span>
-                  <button class="ns-text-link ns-preset-preview-toggle" type="button" data-peid="${escapeHtml(e.identifier)}">${isExp ? '收起' : '预览'}</button>
-                </div>
-              </div>
-              ${isExp ? `<div class="ns-preset-entry-preview">${escapeHtml(e.content)}</div>` : ''}
-            </div>
-          `;
-        })
-        .join('')
-    : '<div class="ns-empty-box">未读取到酒馆对话预设（可在右上载入本地预设 JSON）。</div>';
+  const searchQuery = String(document.getElementById('ns-preset-search-input')?.value || '')
+    .trim()
+    .toLowerCase();
+  const onlyEnabled = Boolean(document.getElementById('ns-preset-only-enabled-cb')?.checked);
+  const onlyJb = Boolean(document.getElementById('ns-preset-only-jb-cb')?.checked);
 
+  // 统计 〖...〗 联动组（如严格破限 〖严〗 的阶段一/配合user/配合绘梨衣/阶段二 4 条联动）
+  const bundleMembersMap = new Map();
+  for (const e of entries) {
+    if (!e.bundleKey) continue;
+    if (!bundleMembersMap.has(e.bundleKey)) bundleMembersMap.set(e.bundleKey, []);
+    bundleMembersMap.get(e.bundleKey).push(e.identifier);
+  }
+
+  const visibleEntries = entries.filter((e) => {
+    if (onlyEnabled && !selSet.has(e.identifier)) return false;
+    if (onlyJb && e.category !== 'jb' && e.slot !== 'pre_history' && !/预填尾部/.test(e.sectionName || '')) {
+      return false;
+    }
+    if (!searchQuery) return true;
+    return `${e.name} ${e.sectionName || ''} ${e.identifier} ${e.content || ''}`
+      .toLowerCase()
+      .includes(searchQuery);
+  });
+
+  if (visibleEntries.length) {
+    let lastSec = null;
+    const htmlParts = [];
+    for (const e of visibleEntries) {
+      if (e.sectionName && e.sectionName !== lastSec) {
+        lastSec = e.sectionName;
+        htmlParts.push(`
+          <div class="ns-preset-section-hdr">
+            <span>${escapeHtml(e.sectionName)}</span>
+            ${e.isMutuallyExclusive ? '<span class="ns-pill-tag ns-pill-gold">互斥单选</span>' : ''}
+          </div>
+        `);
+      }
+      const isChecked = selSet.has(e.identifier);
+      const isExp = runtimeState.expandedPresetIds.has(e.identifier);
+      const roleBadge =
+        e.role === 'assistant'
+          ? '<span class="ns-pill-tag ns-pill-gold">ASST</span>'
+          : e.role === 'user'
+          ? '<span class="ns-pill-tag ns-pill-accent">USER</span>'
+          : '';
+      const varBadge = e.isVarOnly ? '<span class="ns-pill-tag">变量</span>' : '';
+      let bundleBadge = '';
+      if (e.bundleKey) {
+        const members = bundleMembersMap.get(e.bundleKey) || [];
+        if (members.length > 1) {
+          const onCnt = members.filter((mid) => selSet.has(mid)).length;
+          const partial = onCnt > 0 && onCnt < members.length;
+          bundleBadge = partial
+            ? `<span class="ns-pill-tag ns-pill-gold" title="点击可一键同步开启/关闭全部 ${members.length} 条〖${escapeHtml(e.bundleKey)}〗联动词条">联动残缺 ${onCnt}/${members.length}</span>`
+            : `<span class="ns-pill-tag ns-pill-accent" title="勾选/取消时将自动同步全部 ${members.length} 条〖${escapeHtml(e.bundleKey)}〗联动词条">联动 ${members.length}</span>`;
+        }
+      }
+      htmlParts.push(`
+        <div class="ns-preset-entry-row ${isChecked ? 'ns-entry-checked' : ''}">
+          <div class="ns-preset-entry-head">
+            <label class="ns-preset-entry-title-label">
+              <input type="checkbox" class="ns-preset-entry-cb" data-peid="${escapeHtml(e.identifier)}" ${isChecked ? 'checked' : ''} />
+              <span>${escapeHtml(e.name)}</span>
+            </label>
+            <div class="ns-preset-entry-meta">
+              ${bundleBadge}
+              ${roleBadge}
+              ${varBadge}
+              <span class="ns-pill-tag">${escapeHtml(e.slotLabel)}</span>
+              <span class="ns-pill-tag">${escapeHtml(e.categoryLabel)}</span>
+              <button class="ns-text-link ns-preset-preview-toggle" type="button" data-peid="${escapeHtml(e.identifier)}">${isExp ? '收起' : '预览'}</button>
+            </div>
+          </div>
+          ${isExp ? `<div class="ns-preset-entry-preview">${escapeHtml(e.content)}</div>` : ''}
+        </div>
+      `);
+    }
+    entriesListEl.innerHTML = htmlParts.join('');
+  } else {
+    entriesListEl.innerHTML = entries.length
+      ? '<div class="ns-empty-box">没有匹配当前检索条件的词条。</div>'
+      : '<div class="ns-empty-box">未读取到酒馆对话预设（可在右上载入本地预设 JSON）。</div>';
+  }
+
+  const entryById = new Map(entries.map((e) => [e.identifier, e]));
   entriesListEl.querySelectorAll('.ns-preset-entry-cb').forEach((cb) =>
     cb.addEventListener('change', () => {
       const nextSet = new Set(effectiveIds);
+      const targetId = cb.dataset.peid;
+      const targetEntry = entryById.get(targetId);
+      const linkedMembers =
+        targetEntry?.bundleKey && (bundleMembersMap.get(targetEntry.bundleKey)?.length || 0) > 1
+          ? bundleMembersMap.get(targetEntry.bundleKey)
+          : [targetId];
+
       if (cb.checked) {
-        nextSet.add(cb.dataset.peid);
+        // 互斥分组自动取消同组其他选项（与大型模块化酒馆预设「互斥」协议一致）
+        if (targetEntry?.isMutuallyExclusive && targetEntry.sectionName) {
+          for (const sibling of entries) {
+            if (sibling.identifier !== targetId && sibling.sectionName === targetEntry.sectionName) {
+              nextSet.delete(sibling.identifier);
+            }
+          }
+        }
+        // 〖...〗 联动组一键全开（如严格破限 〖严〗 全部 4 条同步启用）
+        for (const mid of linkedMembers) nextSet.add(mid);
         settings.presetBridge.manualEmptySelection = false;
         settings.presetBridge.enabled = true;
       } else {
-        nextSet.delete(cb.dataset.peid);
+        for (const mid of linkedMembers) nextSet.delete(mid);
         settings.presetBridge.manualEmptySelection = nextSet.size === 0;
       }
       settings.presetBridge.selectedEntryIds = [...nextSet];
@@ -3707,6 +3793,15 @@ export function bindDrawerModalEvents() {
   document.getElementById('ns-preset-emit-hook-cb')?.addEventListener('change', (e) => {
     getSettings().presetBridge.emitPromptReadyEvent = e.target.checked;
     saveSettings();
+  });
+  document.getElementById('ns-preset-search-input')?.addEventListener('input', () => {
+    renderPresetBridgePane(false);
+  });
+  document.getElementById('ns-preset-only-jb-cb')?.addEventListener('change', () => {
+    renderPresetBridgePane(false);
+  });
+  document.getElementById('ns-preset-only-enabled-cb')?.addEventListener('change', () => {
+    renderPresetBridgePane(false);
   });
   document.getElementById('ns-regex-enabled-cb')?.addEventListener('change', (e) => {
     const ctx = getSTContext();

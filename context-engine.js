@@ -47,6 +47,10 @@ export function countPlainChars(text) {
 
 /* ---------------- 1. 流式生成实时预览净化器 ---------------- */
 
+const STREAM_REASON_TAG = '(?:think|thinking|thought|erii_think|erii_draft)';
+const STREAM_AUX_META_TAG =
+  '(?:disclaimer|UpdateVariable|options|erii_whisper|erii_theater|erii_memo|erii_outro|erii_companion|scene_card)';
+
 export function formatStreamingPreview(rawAccumulated, stripThink = true, rawPrefill = '') {
   const raw = String(rawAccumulated ?? '');
   if (!raw) {
@@ -72,16 +76,20 @@ export function formatStreamingPreview(rawAccumulated, stripThink = true, rawPre
   let thinkingChars = 0;
   let reasoningActive = false;
 
-  working = working.replace(/<(think|thinking|thought)>([\s\S]*?)<\/\1>/gi, (_, _tag, inner) => {
-    thinkingChars += countPlainChars(inner);
-    return '';
-  });
-
-  const prefillStartedThink = /<(?:think|thinking|thought)\b[^>]*>(?![\s\S]*<\/(?:think|thinking|thought)>)/i.test(
-    String(rawPrefill || '')
+  working = working.replace(
+    new RegExp(`<(${STREAM_REASON_TAG})\\b[^>]*>([\\s\\S]*?)<\\/\\1>`, 'gi'),
+    (_, _tag, inner) => {
+      thinkingChars += countPlainChars(inner);
+      return '';
+    }
   );
 
-  const closeTagMatch = working.match(/<\/(?:think|thinking|thought)>/i);
+  const prefillStartedThink = new RegExp(
+    `<${STREAM_REASON_TAG}\\b[^>]*>(?![\\s\\S]*<\\/${STREAM_REASON_TAG}>)`,
+    'i'
+  ).test(String(rawPrefill || ''));
+
+  const closeTagMatch = working.match(new RegExp(`<\\/${STREAM_REASON_TAG}>`, 'i'));
   if (closeTagMatch) {
     const closeEnd = closeTagMatch.index + closeTagMatch[0].length;
     thinkingChars += countPlainChars(working.slice(0, closeTagMatch.index));
@@ -96,19 +104,28 @@ export function formatStreamingPreview(rawAccumulated, stripThink = true, rawPre
     };
   }
 
-  const openTagMatch = working.match(/<(?:think|thinking|thought)\b[^>]*>/i);
+  const openTagMatch = working.match(new RegExp(`<${STREAM_REASON_TAG}\\b[^>]*>`, 'i'));
   if (openTagMatch) {
     thinkingChars += countPlainChars(working.slice(openTagMatch.index + openTagMatch[0].length));
     working = working.slice(0, openTagMatch.index);
     reasoningActive = true;
   }
 
+  // 流式阶段实时隐藏预设附带的非正文功能块（含正在流式输出尚未闭合的尾随块）
   working = working
-    .replace(/^\s*<content>\s*/i, '')
-    .replace(/\s*<\/content>\s*$/i, '')
-    .replace(/<\/(?:content|con|co|c)?$/i, '')
+    .replace(new RegExp(`<(${STREAM_AUX_META_TAG})\\b[^>]*>[\\s\\S]*?<\\/\\1>\\s*`, 'gi'), '')
+    .replace(new RegExp(`<(${STREAM_AUX_META_TAG})\\b[^>]*>[\\s\\S]*$`, 'gi'), '');
+
+  // 流式阶段温和解包 <content> / <paper> / <meanwhile>
+  working = working
+    .replace(/<content\b[^>]*>\s*/gi, '')
+    .replace(/\s*<\/content>/gi, '')
+    .replace(/<(paper|meanwhile)\b[^>]*>\s*/gi, '\n\n')
+    .replace(/\s*<\/(?:paper|meanwhile)>/gi, '')
+    .replace(/<\/?(?:content|con|co|c|disclaimer|dis|options|opt|erii_[a-z_]*|scene_card|UpdateVariable)?$/i, '')
     .replace(/^```(?:markdown|txt|text)?\s*\n?/i, '')
     .replace(/\n?```\s*$/i, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trimStart();
 
   return {
