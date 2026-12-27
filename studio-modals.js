@@ -695,6 +695,9 @@ export function buildDrawerModalElement() {
                   <label class="ns-inline-check">
                     <input id="ns-regex-enabled-cb" type="checkbox" /> 启用预设正则清洗
                   </label>
+                  <label class="ns-inline-check" title="发送前触发酒馆原生 CHAT_COMPLETION_PROMPT_READY 事件，兼容依赖该事件的第三方破甲或后处理扩展">
+                    <input id="ns-preset-emit-hook-cb" type="checkbox" /> 触发 Prompt Ready 钩子
+                  </label>
                 </div>
                 <div class="ns-segmented">
                   <button id="ns-preset-seg-prompts" class="ns-seg-btn ns-active" type="button">提示词条目</button>
@@ -2025,10 +2028,12 @@ export function renderPresetBridgePane(autoRec = false) {
   const prefillInput = document.getElementById('ns-preset-prefill-input');
   const enabledCb = document.getElementById('ns-preset-enabled-cb');
   const regexCb = document.getElementById('ns-regex-enabled-cb');
+  const emitHookCb = document.getElementById('ns-preset-emit-hook-cb');
   if (!sourceSel || !entriesListEl) return;
 
   if (enabledCb) enabledCb.checked = Boolean(cfg.enabled);
   if (regexCb) regexCb.checked = Boolean(cfg.regexEnabled);
+  if (emitHookCb) emitHookCb.checked = Boolean(cfg.emitPromptReadyEvent);
 
   const { options } = listTavernPresets(ctx, cfg, settings);
   if (!options.some((o) => o.value === cfg.sourcePresetName)) cfg.sourcePresetName = options[0]?.value || PRESET_SOURCE_AUTO;
@@ -2062,7 +2067,22 @@ export function renderPresetBridgePane(autoRec = false) {
     prefillInput.value = cfg.customPrefillOverride !== null ? cfg.customPrefillOverride : assistantPrefill;
   }
   if (statsEl) {
-    statsEl.textContent = entries.length ? `已启用 ${checkedEntries.length}/${entries.length} 条` : '当前无可用预设条目';
+    const origEnabledIds = entries.filter((e) => e.presetEnabled).map((e) => e.identifier);
+    const hasDrift =
+      cfg.userCustomizedSelection &&
+      (origEnabledIds.length !== effectiveIds.length ||
+        origEnabledIds.some((id) => !selSet.has(id)));
+    const postProc = String(
+      presetData?.custom_prompt_post_processing ?? ctx?.chatCompletionSettings?.custom_prompt_post_processing ?? ''
+    ).trim();
+    const flags = [];
+    if (presetData?.squash_system_messages) flags.push('压缩System');
+    if (postProc && postProc !== 'none') flags.push(`后处理:${postProc}`);
+    const flagStr = flags.length ? ` · ${flags.join(' / ')}` : '';
+    const driftStr = hasDrift ? ' · 已自定义勾选（点「还原预设开关」同步酒馆最新改动）' : '';
+    statsEl.textContent = entries.length
+      ? `已启用 ${checkedEntries.length}/${entries.length} 条${flagStr}${driftStr}`
+      : '当前无可用预设条目';
   }
 
   entriesListEl.innerHTML = entries.length
@@ -2281,7 +2301,32 @@ async function renderDebugInspector() {
   if (!headlineEl || !msgListEl) return;
 
   const rep = await computeCurrentInspectorReport();
-  headlineEl.textContent = `「${chapter.title}」 · [${rep.routeLabel}] · 共 ${formatWordCount(rep.totalChars)}（约 ${rep.totalTokens.toLocaleString('zh-CN')} Tokens / ${rep.messageCount} 条消息）`;
+  const tp = rep.transportPreview || null;
+  const tpParts = [];
+  if (tp?.source || tp?.model) {
+    tpParts.push(`${tp.source || 'openai'}${tp.model ? `/${tp.model}` : ''}`);
+  }
+  if (tp?.postProcessing && tp.postProcessing !== 'none') {
+    tpParts.push(`后处理:${tp.postProcessing}`);
+  }
+  if (tp?.squashSystemMessages) tpParts.push('压缩System');
+  if (typeof tp?.useSysprompt === 'boolean') {
+    tpParts.push(`SysPrompt:${tp.useSysprompt ? '开' : '关'}`);
+  }
+  if (tp?.lastActual?.transport) {
+    const tMap = {
+      ccs_native_payload: 'CCS原生直连',
+      ccs_process_request: 'CCS多轮直连',
+      ccs_send_request: 'CCS直连',
+      connection_manager: 'CM配置档直连',
+      generate_raw_fallback: 'generateRaw降级⚠',
+      generate_raw: 'generateRaw',
+    };
+    const tLabel = tMap[tp.lastActual.transport] || tp.lastActual.transport;
+    tpParts.push(`上次通道:${tLabel}${tp.lastActual.strippedPrefill ? '(已剥离Prefill)' : ''}`);
+  }
+  const tpSuffix = tpParts.length ? ` · [${tpParts.join(' · ')}]` : '';
+  headlineEl.textContent = `「${chapter.title}」 · [${rep.routeLabel}] · 共 ${formatWordCount(rep.totalChars)}（约 ${rep.totalTokens.toLocaleString('zh-CN')} Tokens / ${rep.messageCount} 条消息）${tpSuffix}`;
 
   if (wiListEl) {
     const diags = rep.wiReport?.diagnostics || [];
@@ -3659,6 +3704,10 @@ export function bindDrawerModalEvents() {
     getSettings().presetBridge.useAssistantPrefill = e.target.checked;
     saveSettings();
   });
+  document.getElementById('ns-preset-emit-hook-cb')?.addEventListener('change', (e) => {
+    getSettings().presetBridge.emitPromptReadyEvent = e.target.checked;
+    saveSettings();
+  });
   document.getElementById('ns-regex-enabled-cb')?.addEventListener('change', (e) => {
     const ctx = getSTContext();
     const settings = getSettings();
@@ -3679,6 +3728,9 @@ export function bindDrawerModalEvents() {
     const s = getSettings();
     s.presetBridge.sourcePresetName = e.target.value;
     s.presetBridge.customPrefillOverride = null;
+    s.presetBridge.userCustomizedSelection = false;
+    s.presetBridge.manualEmptySelection = false;
+    s.presetBridge.selectedEntryIds = [];
     saveSettings();
     renderPresetBridgePane(true);
     updateTopNavStatusIndicators();
@@ -3715,6 +3767,8 @@ export function bindDrawerModalEvents() {
         await saveUploadedPresetAsset(settings.presetBridge, baseName, parsed);
         settings.presetBridge.sourcePresetName = PRESET_SOURCE_UPLOADED;
         settings.presetBridge.customPrefillOverride = null;
+        settings.presetBridge.userCustomizedSelection = false;
+        settings.presetBridge.manualEmptySelection = false;
         settings.presetBridge.selectedEntryIds = recommendWritingEntryIds(parsePresetPromptEntries(parsed).entries);
         settings.presetBridge.enabled = settings.presetBridge.selectedEntryIds.length > 0;
         const recRx = recommendProseRegexIds(parsePresetRegexScripts(parsed, getSTContext(), settings.presetBridge));

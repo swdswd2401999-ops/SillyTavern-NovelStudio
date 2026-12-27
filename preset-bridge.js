@@ -53,6 +53,8 @@ export const DEFAULT_PRESET_BRIDGE_CONFIG = Object.freeze({
   uploadedRegexPackName: '',
   uploadedRegexCount: 0,
   uploadedRegexScripts: [],
+  // 高级兼容：发送前触发酒馆 CHAT_COMPLETION_PROMPT_READY 事件钩子
+  emitPromptReadyEvent: false,
 });
 
 function countPlainChars(text) {
@@ -85,6 +87,7 @@ export function normalizePresetBridgeConfig(raw) {
     uploadedRegexCount:
       typeof base.uploadedRegexCount === 'number' ? base.uploadedRegexCount : inlineRegexes.length,
     uploadedRegexScripts: inlineRegexes,
+    emitPromptReadyEvent: Boolean(base.emitPromptReadyEvent),
   };
 }
 
@@ -1350,6 +1353,8 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     totalWords: 0,
     presetLabel: '',
     presetApiName: '',
+    presetSettings: null,
+    rawPresetData: null,
   };
 
   // v4.0.2：全任务通道（正文续写/改写/插写 以及 拆书/摘要/世界书/文风/大纲等全部后台任务）统一携带完整预设与破限，绝不过滤丢弃
@@ -1460,10 +1465,37 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
 
   const hasPromptEntries = nonPrefillPromptCount > 0;
   const replaceBaseSystem = cfg.systemPromptMode !== 'append' && hasPromptEntries;
+  const liveResolvedName =
+    sourceInfo.effectiveKey === PRESET_SOURCE_LIVE &&
+    sourceInfo.resolvedName &&
+    sourceInfo.resolvedName !== '当前预设'
+      ? sourceInfo.resolvedName
+      : '';
   const presetApiName =
     sourceInfo.effectiveKey !== PRESET_SOURCE_UPLOADED && sourceInfo.effectiveKey !== PRESET_SOURCE_LIVE
       ? sourceInfo.effectiveKey
-      : '';
+      : liveResolvedName;
+
+  const liveOai =
+    ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object'
+      ? ctx.chatCompletionSettings
+      : null;
+  const presetSettings = {
+    squashSystemMessages:
+      presetData.squash_system_messages !== undefined
+        ? Boolean(presetData.squash_system_messages)
+        : Boolean(liveOai?.squash_system_messages),
+    useSysprompt:
+      typeof presetData.use_sysprompt === 'boolean'
+        ? presetData.use_sysprompt
+        : typeof liveOai?.use_sysprompt === 'boolean'
+        ? liveOai.use_sysprompt
+        : undefined,
+    customPromptPostProcessing: String(
+      presetData.custom_prompt_post_processing ?? liveOai?.custom_prompt_post_processing ?? ''
+    ).trim(),
+    isLivePreset: sourceInfo.effectiveKey === PRESET_SOURCE_LIVE,
+  };
 
   return {
     active: true,
@@ -1480,6 +1512,8 @@ export function collectBorrowedPresetPayload({ ctx, settings, book = null, taskT
     totalWords,
     presetLabel: sourceInfo.resolvedName,
     presetApiName,
+    presetSettings,
+    rawPresetData: presetData,
   };
 }
 

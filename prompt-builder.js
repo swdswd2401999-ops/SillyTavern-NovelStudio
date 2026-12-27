@@ -41,6 +41,8 @@ import {
   describeTaskRoute,
   buildFinalMessagesAndRawPayload,
   executeRoutedLLMRequest,
+  resolveMainChatCompletionModel,
+  getLastTransportDiagnostics,
 } from './llm-router.js';
 
 /* ---------------- 「分卷 + 跨卷唤醒 + 近期章节」记忆检索 ---------------- */
@@ -835,6 +837,27 @@ export async function computeCurrentInspectorReport() {
     recalledChapters: builtReq.inspectorMeta?.recalledChapters || [],
     wiReport: builtReq.inspectorMeta?.wiReport || null,
   });
+
+  const oai = ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object'
+    ? ctx.chatCompletionSettings
+    : {};
+  const pSet = builtReq.presetPayload?.presetSettings || null;
+  report.transportPreview = {
+    source: routeInfo.mode === 'profile' ? routeInfo.profile?.api || '' : String(oai.chat_completion_source || 'openai'),
+    model: routeInfo.mode === 'profile' ? routeInfo.profile?.model || '' : resolveMainChatCompletionModel(ctx, oai),
+    postProcessing:
+      routeInfo.mode === 'profile'
+        ? routeInfo.profile?.promptPostProcessing || pSet?.customPromptPostProcessing || ''
+        : pSet?.customPromptPostProcessing || String(oai.custom_prompt_post_processing || '').trim(),
+    useSysprompt:
+      typeof pSet?.useSysprompt === 'boolean'
+        ? pSet.useSysprompt
+        : typeof oai.use_sysprompt === 'boolean'
+        ? oai.use_sysprompt
+        : undefined,
+    squashSystemMessages: Boolean(pSet?.squashSystemMessages),
+    lastActual: getLastTransportDiagnostics(),
+  };
 
   runtimeState.lastInspectorReport = report;
   return report;
