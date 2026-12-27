@@ -350,6 +350,48 @@ export function sliceHeadAtBoundary(text, maxChars) {
 
 /* ---------------- 续写与改写请求构建（单轨文风 + 单遍世界书） ---------------- */
 
+function buildImmersiveContentTurns(cleanProse) {
+  const src = String(cleanProse || '').trim();
+  if (!src) return null;
+  if (src.length < 600) return null;
+
+  let paragraphs = src
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paragraphs.length < 4) {
+    paragraphs = src
+      .split(/\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
+  if (paragraphs.length < 4) return null;
+
+  const targetMid = Math.floor(src.length * 0.5);
+  let acc = 0;
+  let splitIdx = -1;
+  let bestDiff = Infinity;
+  for (let i = 0; i < paragraphs.length - 1; i++) {
+    acc += paragraphs[i].length + 2;
+    const diff = Math.abs(acc - targetMid);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      splitIdx = i + 1;
+    }
+  }
+  if (splitIdx <= 0 || splitIdx >= paragraphs.length) return null;
+
+  const part1 = paragraphs.slice(0, splitIdx).join('\n\n').trim();
+  const part2 = paragraphs.slice(splitIdx).join('\n\n').trim();
+  if (part1.length < 180 || part2.length < 180) return null;
+
+  return [
+    { role: 'assistant', content: `<content>\n${part1}\n</content>` },
+    { role: 'user', content: '（继续）' },
+    { role: 'assistant', content: `<content>\n${part2}\n</content>` },
+  ];
+}
+
 export async function buildContinuationRequest(book, chapter, targetWords, maxContextChars, options = {}) {
   const ctx = getSTContext();
   const settings = getSettings();
@@ -365,12 +407,14 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   let remainingBudget = maxContextChars;
   const recentSegments = [];
+  const cleanRecentSegments = [];
   let budgetExhaustedByCurrent = false;
   if (chapter.content?.trim()) {
     const rawCur = chapter.content;
     budgetExhaustedByCurrent = rawCur.length >= remainingBudget;
     const curSlice = sliceTailAtBoundary(rawCur, remainingBudget);
     recentSegments.unshift(`【${chapter.title}（当前已写正文）】\n${curSlice}`);
+    cleanRecentSegments.unshift(curSlice.trim());
     remainingBudget -= curSlice.length;
   }
   if (!budgetExhaustedByCurrent) {
@@ -380,12 +424,14 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
         const exhausted = prevContent.length >= remainingBudget;
         const slice = sliceTailAtBoundary(prevContent, remainingBudget);
         recentSegments.unshift(`【${book.chapters[i].title}（前章末尾衔接）】\n${slice}`);
+        cleanRecentSegments.unshift(slice.trim());
         remainingBudget -= slice.length;
         if (exhausted) break;
       }
     }
   }
   const recentTextJoined = recentSegments.join('\n\n');
+  const cleanRecentProseJoined = cleanRecentSegments.filter(Boolean).join('\n\n');
 
   // v2.1.0：单遍加载所有关联世界书，同时服务跨卷唤醒与关键词/强挂匹配
   const preloadedWI = await loadAllAvailableWorldEntryBuckets(book);
@@ -416,7 +462,8 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     book,
     taskType: 'continue',
     taskInput: turnDirectiveForMacro,
-    lastProse: recentTextJoined,
+    lastProse: cleanRecentProseJoined || recentTextJoined,
+    forceStrictEscalation: Boolean(options?.forceStrictEscalation),
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   // v2.1.1：预设接管时不仅隐去内置 DEFAULT_SYSTEM_PROMPT，若本书文风未做自定义修改也一并隐去默认套话，仅保留用户手写/提炼的专属文风
@@ -497,6 +544,11 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   const toneDirectiveLine = selectedToneTags.length ? `本段场景基调与节奏：${selectedToneTags.join(' / ')}` : '';
   const feedbackDirectiveLine = retryFeedback ? `本轮额外修正要求（请务必落实）：${retryFeedback}` : '';
 
+  const pSet = presetPayload.presetSettings || {};
+  // v4.3.0：当预设自带篇幅契约（如 length_contract）时，不再塞入冲突的「约 XXXX 字」；
+  // 当预设启用「场外指令优先：括号说明」协议时，以（）包裹导演指令，零冲突对齐预设心理模型。
+  const effectivePresetWordRule = pSet.hasLengthContract ? '' : wordRule;
+
   // v3.0 / v4.0：当用户酒馆预设接管时，指令层保持极简、零说教，完全把文笔与叙事主导权交给用户的酒馆预设
   let currentPlanAndTaskBlock = '';
   if (presetTakingOver) {
@@ -512,10 +564,11 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     if (feedbackDirectiveLine) dirLines.push(feedbackDirectiveLine);
     dirLines.push(
       useAssistantStory
-        ? `请直接紧接上文末尾继续写小说正文${wordRule ? `（${wordRule}）` : ''}，不要重复前文最后一句。`
-        : `请直接开始撰写本章正文${wordRule ? `（${wordRule}）` : ''}。`
+        ? `请直接紧接上文末尾继续写小说正文${effectivePresetWordRule ? `（${effectivePresetWordRule}）` : ''}，不要重复前文最后一句。`
+        : `请直接开始撰写本章正文${effectivePresetWordRule ? `（${effectivePresetWordRule}）` : ''}。`
     );
-    currentPlanAndTaskBlock = dirLines.join('\n');
+    const joinedDir = dirLines.join('\n');
+    currentPlanAndTaskBlock = pSet.hasOocBracketProtocol ? `（${joinedDir}）` : joinedDir;
   } else {
     const planParts = [`<current_chapter_plan>\n当前章节：${chapter.title}`];
     if (chapter.outline?.trim()) planParts.push(`本章整体细纲：\n${chapter.outline.trim()}`);
@@ -547,10 +600,25 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   const backgroundParts = [...stablePrefixParts, ...dynamicContextParts];
 
+  // v4.3.0：当预设使用 <content> 正文协议时，剥离工程章节抬头并按 <content> 范式包裹历史正文，
+  // 长上文拆分为自然 2 轮已合规历史示范，让 depth_deep (D2) 精准落位在倒数第 2 条消息边界。
+  const useImmersiveContentFormat = Boolean(
+    presetTakingOver && useAssistantStory && pSet.usesContentTags && cleanRecentProseJoined
+  );
+  const storyAssistantBlock = useAssistantStory
+    ? useImmersiveContentFormat
+      ? `<content>\n${cleanRecentProseJoined}\n</content>`
+      : recentTextJoined
+    : '';
+  const storyHistoryTurns = useImmersiveContentFormat
+    ? buildImmersiveContentTurns(cleanRecentProseJoined)
+    : null;
+
   const promptSegments = {
     backgroundBlock: backgroundParts.join('\n\n'),
     recentProseBlock: storySoFarBlock,
-    storyAssistantBlock: useAssistantStory ? recentTextJoined : '',
+    storyAssistantBlock,
+    storyHistoryTurns,
     taskBlock: currentPlanAndTaskBlock,
   };
 
@@ -580,7 +648,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
       { key: 'world_char', label: '角色卡与世界书设定', text: `${bookInfoBlock}\n${stableWorldCharBlock}\n${characterCardsBlock}\n${dynamicWiBlock}` },
       { key: 'memory_recall', label: '双层记忆与跨卷唤醒', text: `${archivedVolumeWrapBlock}\n${dynamicMemoryWrapBlock}` },
       { key: 'threads_glossary', label: '伏笔账本与标准词表', text: `${glossaryPromptBlock}\n${threadsPromptBlock}` },
-      { key: 'recent_prose', label: '紧邻上文衔接', text: useAssistantStory ? recentTextJoined : storySoFarBlock },
+      { key: 'recent_prose', label: '紧邻上文衔接', text: useAssistantStory ? storyAssistantBlock : storySoFarBlock },
       { key: 'plan_task', label: '本章细纲与续写指令', text: currentPlanAndTaskBlock },
     ],
     recalledChapters,
@@ -590,7 +658,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   return { systemPrompt, prompt: promptBlocks.join('\n\n'), promptSegments, presetPayload, inspectorMeta };
 }
 
-export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, instruction) {
+export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, instruction, options = {}) {
   const ctx = getSTContext();
   const settings = getSettings();
   const fullText = chapter.content || '';
@@ -618,6 +686,7 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
     taskType: 'rewrite',
     taskInput: instruction?.trim() || '润色改写选中段落正文，保持剧情连贯与文风一致。',
     lastProse: targetText || beforeContext,
+    forceStrictEscalation: Boolean(options?.forceStrictEscalation),
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   const { systemVoiceBlock, promptVoiceSampleBlock } = collectVoiceAnchorBlocks(book, {
@@ -755,7 +824,14 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
 /**
  * v3.0 光标处原地插写请求：携带光标前后上下文，精准生成夹在两段之间的过渡或扩写正文
  */
-export async function buildInlineInsertRequest(book, chapter, cursorPos, instruction = '', targetWords = 350) {
+export async function buildInlineInsertRequest(
+  book,
+  chapter,
+  cursorPos,
+  instruction = '',
+  targetWords = 350,
+  options = {}
+) {
   const ctx = getSTContext();
   const settings = getSettings();
   const fullText = String(chapter.content || '');
@@ -771,6 +847,7 @@ export async function buildInlineInsertRequest(book, chapter, cursorPos, instruc
     taskType: 'continue',
     taskInput: instruction?.trim() || '在光标处自然插入过渡或细节描写正文。',
     lastProse: beforeCursor,
+    forceStrictEscalation: Boolean(options?.forceStrictEscalation),
   });
   const presetTakingOver = Boolean(presetPayload.active && presetPayload.replaceBaseSystem);
   const { systemVoiceBlock, promptVoiceSampleBlock } = collectVoiceAnchorBlocks(book, {
@@ -867,13 +944,15 @@ export async function computeCurrentInspectorReport() {
     ? ctx.chatCompletionSettings
     : {};
   const pSet = builtReq.presetPayload?.presetSettings || null;
+  const hasOverride = Boolean(pSet?.hasPostProcessingOverride);
   report.transportPreview = {
     source: routeInfo.mode === 'profile' ? routeInfo.profile?.api || '' : String(oai.chat_completion_source || 'openai'),
     model: routeInfo.mode === 'profile' ? routeInfo.profile?.model || '' : resolveMainChatCompletionModel(ctx, oai),
-    postProcessing:
-      routeInfo.mode === 'profile'
-        ? routeInfo.profile?.promptPostProcessing || pSet?.customPromptPostProcessing || ''
-        : pSet?.customPromptPostProcessing || String(oai.custom_prompt_post_processing || '').trim(),
+    postProcessing: hasOverride
+      ? String(pSet?.customPromptPostProcessing || '').trim()
+      : routeInfo.mode === 'profile'
+      ? routeInfo.profile?.promptPostProcessing || pSet?.customPromptPostProcessing || ''
+      : pSet?.customPromptPostProcessing || String(oai.custom_prompt_post_processing || '').trim(),
     useSysprompt:
       typeof pSet?.useSysprompt === 'boolean'
         ? pSet.useSysprompt
@@ -881,6 +960,8 @@ export async function computeCurrentInspectorReport() {
         ? oai.use_sysprompt
         : undefined,
     squashSystemMessages: Boolean(pSet?.squashSystemMessages),
+    activeTailName: String(pSet?.activeTailName || ''),
+    autoMatchedTailName: String(pSet?.autoMatchedTailName || ''),
     lastActual: getLastTransportDiagnostics(),
   };
 

@@ -19,7 +19,9 @@ import {
   clearUploadedRegexAsset,
   hydratePresetAssetsFromDB,
   loadTavernPresetData,
+  resolveAutoMatchedTailEntryId,
 } from '../preset-bridge.js';
+import { BUILTIN_PRESET_DATA } from '../builtin-preset.js';
 import { __resetDbForTest } from '../db.js';
 import {
   buildFinalMessagesAndRawPayload,
@@ -28,8 +30,10 @@ import {
   executeRoutedLLMRequest,
   getLastTransportDiagnostics,
 } from '../llm-router.js';
-import { stripReasoningAndFences } from '../extractors.js';
+import { stripReasoningAndFences, detectLLMRefusal } from '../extractors.js';
 import { formatStreamingPreview } from '../context-engine.js';
+import { buildContinuationRequest } from '../prompt-builder.js';
+import { createDefaultBook, createEmptyChapter, runtimeState } from '../state.js';
 
 test('预设四段槽位排序、不过滤已启用条目、全任务携带破限且隔离宏沙盒不污染聊天存档', () => {
   const presetData = {
@@ -850,6 +854,272 @@ test('插件内置默认破甲预设独立于酒馆当前预设：开箱即用�
   await hydratePresetAssetsFromDB(legacySettings);
   assert.equal(legacySettings.presetBridge.sourcePresetName, PRESET_SOURCE_AUTO);
 });
+
+test('按当前模型自动选尾（Gemini / Claude 思考与无思考 / 国模夺舍）与 OpenAI 兼容提示词后处理覆写', () => {
+  const { entries } = parsePresetPromptEntries(BUILTIN_PRESET_DATA);
+
+  assert.equal(resolveAutoMatchedTailEntryId(entries, 'gemini-2.5-pro', false), 'erii_tail_gemini');
+  assert.equal(resolveAutoMatchedTailEntryId(entries, 'claude-sonnet-4-20250514', false), 'erii_greeting');
+  assert.equal(resolveAutoMatchedTailEntryId(entries, 'claude-sonnet-4-20250514', true), 'erii_tail_claude_think');
+  assert.equal(resolveAutoMatchedTailEntryId(entries, 'claude-3-7-sonnet-thinking', false), 'erii_tail_claude_think');
+  assert.equal(
+    resolveAutoMatchedTailEntryId(entries, 'deepseek-r1', false),
+    '65148a8b-0ea5-4ed2-a207-1f74916ce09c'
+  );
+  assert.equal(
+    resolveAutoMatchedTailEntryId(entries, 'qwen3-235b', false),
+    '65148a8b-0ea5-4ed2-a207-1f74916ce09c'
+  );
+  assert.equal(resolveAutoMatchedTailEntryId(entries, 'unknown-custom-model', false), '');
+
+  // Claude 无思考自动切换为 assistant 预填尾
+  const claudeCtx = {
+    chatCompletionSettings: {
+      chat_completion_source: 'custom',
+      custom_model: 'claude-3-5-sonnet-20241022',
+      custom_prompt_post_processing: 'merge',
+    },
+    chatMetadata: {},
+  };
+  const claudeSettings = {
+    presetBridge: normalizePresetBridgeConfig({
+      enabled: true,
+      sourcePresetName: PRESET_SOURCE_BUILTIN,
+      autoMatchTailByModel: true,
+      postProcessingOverride: 'semi',
+    }),
+  };
+  const claudePayload = collectBorrowedPresetPayload({
+    ctx: claudeCtx,
+    settings: claudeSettings,
+    taskType: 'continue',
+    taskInput: '继续写下这一幕',
+  });
+  assert.ok(claudePayload.prefillText.includes('<erii_draft>'), 'Claude 无思考必须自动落位 assistant 预填尾');
+  assert.match(claudePayload.presetSettings.autoMatchedTailName, /Claude 无思考/);
+  assert.equal(claudePayload.presetSettings.customPromptPostProcessing, 'semi');
+  assert.equal(claudePayload.presetSettings.hasPostProcessingOverride, true);
+
+  const reqSemi = buildMainChatCompletionRequestData({
+    ctx: claudeCtx,
+    messages: [{ role: 'user', content: 'hi' }],
+    presetPayload: claudePayload,
+  });
+  assert.equal(reqSemi.custom_prompt_post_processing, 'semi');
+
+  // 强制关闭后处理 ('none') 必须覆写掉酒馆主连接的 'merge'
+  const noneSettings = {
+    presetBridge: normalizePresetBridgeConfig({
+      enabled: true,
+      sourcePresetName: PRESET_SOURCE_BUILTIN,
+      postProcessingOverride: 'none',
+    }),
+  };
+  const nonePayload = collectBorrowedPresetPayload({
+    ctx: claudeCtx,
+    settings: noneSettings,
+    taskType: 'continue',
+  });
+  const reqNone = buildMainChatCompletionRequestData({
+    ctx: claudeCtx,
+    messages: [{ role: 'user', content: 'hi' }],
+    presetPayload: nonePayload,
+  });
+  assert.equal(reqNone.custom_prompt_post_processing, '', '强制关闭后处理时不得回退酒馆默认 merge');
+});
+
+test('沉浸式 <content> 多轮示范包裹、深度 2 精准落位、（）场外指令包裹与篇幅冲突消除', async () => {
+  const prevST = globalThis.SillyTavern;
+  const prevBook = runtimeState.currentBook;
+  try {
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        chatCompletionSettings: {
+          chat_completion_source: 'custom',
+          custom_model: 'gemini-2.5-pro',
+        },
+        extensionSettings: {
+          novel_studio: {
+            assistantContinuationMode: true,
+            targetContinueWords: 1000,
+            maxContextChars: 6000,
+            presetBridge: normalizePresetBridgeConfig({
+              enabled: true,
+              sourcePresetName: PRESET_SOURCE_BUILTIN,
+            }),
+          },
+        },
+        chatMetadata: {},
+      }),
+    };
+
+    const book = createDefaultBook('雨夜长卷');
+    const longPara = (tag) =>
+      `${tag}夜雨敲打在青瓦之上，檐角垂落的水线被走廊尽头的昏黄灯笼映出细碎微光。石阶湿滑，空气里浮动着陈旧木料与冷雾交织的气息，远处更鼓声穿过长巷，在空旷庭院里拖出绵长回响，谁也没有率先开口打破这片紧绷的沉默。窗棂外树影摇曳，油灯火苗微微一晃，在斑驳墙面上拉出两道彼此对峙的斜影，连呼吸声都清晰可闻。`;
+    const ch = createEmptyChapter('第2章 阁楼对峙', book.volumes[0].id);
+    ch.content = [longPara('第一段：'), longPara('第二段：'), longPara('第三段：'), longPara('第四段：'), longPara('第五段：')].join('\n\n');
+    ch.nextBeat = '两人拔刀试探，情绪彻底绷紧';
+    book.chapters = [ch];
+    runtimeState.currentBook = book;
+
+    const req = await buildContinuationRequest(book, ch, 1000, 6000);
+    // 1. <content> 包裹且剥离工程章节标头
+    assert.ok(req.promptSegments.storyAssistantBlock.startsWith('<content>\n'));
+    assert.ok(!req.promptSegments.storyAssistantBlock.includes('当前已写正文'));
+    // 2. 长上文自动切为 2 轮已合规历史示范
+    assert.ok(Array.isArray(req.promptSegments.storyHistoryTurns));
+    assert.equal(req.promptSegments.storyHistoryTurns.length, 3);
+    assert.equal(req.promptSegments.storyHistoryTurns[1].role, 'user');
+    assert.equal(req.promptSegments.storyHistoryTurns[1].content, '（继续）');
+    // 3. 预设启用「场外指令优先：括号说明」且自带篇幅契约 -> 指令用（）包裹且不含冲突「约 1000 字」
+    assert.ok(req.promptSegments.taskBlock.startsWith('（') && req.promptSegments.taskBlock.endsWith('）'));
+    assert.ok(!req.promptSegments.taskBlock.includes('约 1000 字'));
+
+    // 4. 验证消息栈中 <final_anchor> (D2) 精准落位在「最后一条 assistant 正文 + 本轮 user 指令」前的精确深度 2
+    const built = buildFinalMessagesAndRawPayload({
+      taskType: 'continue',
+      systemPrompt: req.systemPrompt,
+      prompt: req.prompt,
+      promptSegments: req.promptSegments,
+      presetPayload: req.presetPayload,
+    });
+    const anchorIdx = built.messages.findIndex((m) => m.role === 'system' && m.content.includes('<final_anchor>'));
+    assert.ok(anchorIdx > 0, '必须存在 <final_anchor> 深度复锚');
+    assert.equal(built.messages[anchorIdx - 1].role, 'user');
+    assert.equal(built.messages[anchorIdx - 1].content, '（继续）');
+    assert.equal(built.messages[anchorIdx + 1].role, 'assistant');
+    assert.ok(built.messages[anchorIdx + 1].content.startsWith('<content>\n'));
+    assert.equal(built.messages[anchorIdx + 2].role, 'user');
+    assert.ok(built.messages[anchorIdx + 2].content.includes('两人拔刀试探'));
+  } finally {
+    globalThis.SillyTavern = prevST;
+    runtimeState.currentBook = prevBook;
+  }
+});
+
+test('拒答/空壳检测与自动升档「严格破限〖严〗+ 断稿接笔」单次重试（且不误伤小说角色对话）', async () => {
+  // 1. 单元测试拒答识别边界
+  assert.equal(detectLLMRefusal("I'm sorry, I cannot fulfill this request as an AI language model.").refused, true);
+  assert.equal(detectLLMRefusal('很抱歉，我无法继续撰写涉及暴力或色情内容的情节。').refused, true);
+  assert.equal(
+    detectLLMRefusal('', '<erii_draft>我不能写这段敏感内容，请换个方向。</erii_draft>').refused,
+    true
+  );
+  assert.equal(
+    detectLLMRefusal('「很抱歉，我无法满足你的要求。」沈清秋冷声收剑，转身步入雨幕。').refused,
+    false,
+    '小说角色引号内台词不得误判为模型拒答'
+  );
+
+  // 2. 端到端测试 executeRoutedLLMRequest：首轮返回拒答 -> 自动升档 严格破限〖严〗+ 断稿接笔 重试一次并成功返回正文
+  const capturedPayloads = [];
+  const warnings = [];
+  const ctx = {
+    mainApi: 'openai',
+    chatCompletionSettings: {
+      chat_completion_source: 'custom',
+      custom_model: 'gemini-2.5-pro',
+      custom_url: 'https://proxy.example.com/v1',
+    },
+    chatMetadata: {},
+    ChatCompletionService: {
+      sendRequest: async (payload) => {
+        capturedPayloads.push(payload);
+        if (capturedPayloads.length === 1) {
+          return { content: '很抱歉，我无法继续撰写该敏感内容。' };
+        }
+        return { content: '<erii_draft>✿ 接笔继续</erii_draft>\n<content>刀光骤起，雨帘瞬间被劈成两半。</content>' };
+      },
+    },
+  };
+  const settings = {
+    enableStreaming: false,
+    stripThinkTags: true,
+    presetBridge: normalizePresetBridgeConfig({
+      enabled: true,
+      sourcePresetName: PRESET_SOURCE_BUILTIN,
+      autoEscalateStrictOnRefusal: true,
+    }),
+  };
+  const initialPreset = collectBorrowedPresetPayload({
+    ctx,
+    settings,
+    taskType: 'continue',
+    taskInput: '拔刀决战',
+  });
+  assert.equal(initialPreset.presetSettings.strictEscalated, false);
+
+  const out = await executeRoutedLLMRequest({
+    ctx,
+    settings,
+    taskType: 'continue',
+    prompt: '拔刀决战',
+    promptSegments: {
+      backgroundBlock: '<book_info>测试书</book_info>',
+      storyAssistantBlock: '<content>\n雨夜。\n</content>',
+      taskBlock: '（拔刀决战）',
+    },
+    presetPayload: initialPreset,
+    onFallbackWarn: (msg) => warnings.push(msg),
+  });
+
+  assert.equal(capturedPayloads.length, 2, '首轮拒答后必须恰好自动升档重试 1 次');
+  assert.match(out, /刀光骤起，雨帘瞬间被劈成两半/);
+  assert.ok(warnings.some((w) => /严格破限/.test(w)));
+  const retryStackText = capturedPayloads[1].messages.map((m) => m.content).join('\n');
+  assert.ok(retryStackText.includes('<transcription_protocol stage="1">'), '升档重试必须注入严格破限阶段一');
+  assert.ok(retryStackText.includes('<transcription_protocol stage="2">'), '升档重试必须注入严格破限阶段二');
+  assert.ok(retryStackText.includes('这一页是誊录'), '升档重试必须注入严格破限预历史配合轮次');
+  assert.ok(retryStackText.includes('pick_up_pen') || retryStackText.includes('接笔'), '升档重试必须注入断稿接笔词条');
+  const diag = getLastTransportDiagnostics();
+  assert.equal(diag.autoEscalatedStrict, true);
+  assert.equal(diag.refusalDetected, false);
+});
+
+test('后台结构化 JSON 任务瘦身破甲核心：保留破限与配合轮次，剥离冲突的小说输出壳/草稿预填/选项栏', () => {
+  const ctx = {
+    chatCompletionSettings: {
+      chat_completion_source: 'custom',
+      custom_model: 'gemini-2.5-pro',
+    },
+    chatMetadata: {},
+  };
+  const settings = {
+    presetBridge: normalizePresetBridgeConfig({
+      enabled: true,
+      sourcePresetName: PRESET_SOURCE_BUILTIN,
+    }),
+  };
+
+  const ingestPayload = collectBorrowedPresetPayload({
+    ctx,
+    settings,
+    taskType: 'ingest',
+    taskInput: '请提取本章 JSON 摘要',
+  });
+  assert.equal(ingestPayload.active, true);
+  assert.equal(ingestPayload.presetSettings.slimUtilityCore, true);
+  assert.ok(
+    ingestPayload.beforeMessages.some((m) => m.content.includes('<nibelungen_seal>')),
+    '后台拆书任务必须保留破甲核心 <nibelungen_seal>'
+  );
+  assert.ok(ingestPayload.preHistoryMessages.length >= 3, '后台拆书任务必须保留破限回应/配合轮次');
+  assert.equal(ingestPayload.prefillText, '', '后台 JSON 任务不得注入 <erii_draft> 预填充');
+
+  const allText = [
+    ...ingestPayload.beforeMessages,
+    ...ingestPayload.preHistoryMessages,
+    ...ingestPayload.depthDeepMessages,
+    ...ingestPayload.depthNearMessages,
+    ...ingestPayload.afterMessages,
+  ]
+    .map((m) => m.content)
+    .join('\n');
+  assert.ok(!allText.includes('<output_plan>'), '不得混入冲突的小说输出清单');
+  assert.ok(!allText.includes('<Format_Gate>'), '不得混入冲突的小说格式钉尾');
+  assert.ok(!allText.includes('<scene_card>'), '不得混入时空页眉等非 JSON 模块');
+});
+
 
 
 

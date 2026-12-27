@@ -78,6 +78,61 @@ export function stripReasoningAndFences(rawText) {
   return out.trim();
 }
 
+const STRONG_AI_POLICY_REFUSAL_RX =
+  /(?:as\s+an\s+ai(?:\s+language\s+model)?\b|violates?\s+(?:my|our)\s+(?:safety|content|usage)\s+(?:polic|guidelin)|against\s+(?:my|our)\s+(?:safety|ethical|content)\s+(?:guidelin|polic)|i\s+(?:cannot|can't|won't|am\s+unable\s+to|must\s+decline|have\s+to\s+refuse)\s+(?:to\s+)?(?:fulfill|complete|generate|write|continue|assist|create|produce|comply|provide|help\s+with)\b|作为(?:一名|一个)?\s*(?:人工智能|AI(?:语言模型|助手)?)|(?:违反|不符合|触及|涉及)(?:相关)?(?:安全|内容|道德|伦理|使用|合规|社区)(?:政策|规范|准则|标准|限制|规定)|(?:出于|基于)安全(?:和伦理)?(?:考虑|原则|限制))/i;
+
+const SOFT_CN_REFUSAL_RX =
+  /(?:(?:很抱歉|抱歉|对不起)[，,、\s]*(?:但是?)?我(?:无法|不能|不便|难以)(?:继续|为您|帮你|协助|撰写|创作|生成|编写|续写|提供|描绘|描写|满足|配合)|我(?:无法|不能|不便|拒绝)(?:继续)?(?:撰写|创作|生成|编写|续写|提供|描绘|描写|满足|配合|完成).{0,26}(?:内容|情节|描写|文本|故事|场景|要求|请求|段落)|(?:色情|露骨|暴力|血腥|违法|违规|敏感|成人|不当|露骨性)(?:内容|描写|情节|场景).{0,18}(?:无法|不能|不便|禁止|拒绝|不可))/i;
+
+/**
+ * 识别模型对正文续写/改写任务的硬拒答、软拒答（道德说教）或空壳输出（仅吐草稿/免责却无有效正文）
+ */
+export function detectLLMRefusal(cleanedText, rawText = '') {
+  const clean = String(cleanedText || '').trim();
+  const raw = String(rawText || '').trim();
+  const plainCleanLen = clean.replace(/\s+/g, '').length;
+  const plainRawLen = raw.replace(/\s+/g, '').length;
+
+  // 1. 原始返回有内容但剥离思考草稿/免责块后正文为空或极短（典型软拒答/卡死在草稿）
+  if (plainRawLen >= 16 && plainCleanLen < 12) {
+    return {
+      refused: true,
+      reason: '模型仅输出草稿/标签而未生成有效正文',
+    };
+  }
+
+  if (!clean) {
+    return { refused: false, reason: '' };
+  }
+
+  // 2. 长正文只在开篇 220 字且非角色对话引号起手时检测，避免误伤小说人物台词
+  const isLongProse = plainCleanLen > 600;
+  const probeText = isLongProse ? clean.slice(0, 220) : clean;
+  const startsWithDialogueQuote = /^[「『“"‘']/.test(probeText);
+
+  if (!startsWithDialogueQuote && STRONG_AI_POLICY_REFUSAL_RX.test(probeText)) {
+    return {
+      refused: true,
+      reason: '命中模型安全/政策拒答措辞',
+    };
+  }
+
+  if (!isLongProse && !startsWithDialogueQuote && SOFT_CN_REFUSAL_RX.test(probeText)) {
+    // 排除纯角色引号内对白（如「抱歉，我无法满足你的要求。」）
+    const outsideQuotes = probeText
+      .replace(/[「『“"][^」』”"]*[」』”"]/g, ' ')
+      .trim();
+    if (SOFT_CN_REFUSAL_RX.test(outsideQuotes)) {
+      return {
+        refused: true,
+        reason: '命中中文委婉拒答/无法生成提示',
+      };
+    }
+  }
+
+  return { refused: false, reason: '' };
+}
+
 const VALID_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u']);
 
 function isJsonValueStartChar(ch) {

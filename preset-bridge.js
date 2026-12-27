@@ -40,6 +40,18 @@ export const PRESET_SOURCE_AUTO = '__AUTO_ROUTE__';
 export const PRESET_SOURCE_LIVE = '__ACTIVE_LIVE__';
 export const PRESET_SOURCE_UPLOADED = '__UPLOADED_JSON__';
 
+export const VALID_POST_PROCESSING_OVERRIDES = Object.freeze([
+  '',
+  'none',
+  'semi',
+  'strict',
+  'merge',
+  'single',
+  'semi_tools',
+  'strict_tools',
+  'merge_tools',
+]);
+
 export const DEFAULT_PRESET_BRIDGE_CONFIG = Object.freeze({
   enabled: true,
   sourcePresetName: PRESET_SOURCE_BUILTIN,
@@ -62,6 +74,10 @@ export const DEFAULT_PRESET_BRIDGE_CONFIG = Object.freeze({
   uploadedRegexScripts: [],
   // 高级兼容：发送前触发酒馆 CHAT_COMPLETION_PROMPT_READY 事件钩子
   emitPromptReadyEvent: false,
+  // v4.3.0 破甲与 OpenAI 兼容中转深度调优
+  autoMatchTailByModel: true,
+  postProcessingOverride: '',
+  autoEscalateStrictOnRefusal: true,
 });
 
 function countPlainChars(text) {
@@ -74,6 +90,8 @@ export function normalizePresetBridgeConfig(raw) {
   const inlinePreset =
     base.uploadedPresetData && typeof base.uploadedPresetData === 'object' ? base.uploadedPresetData : null;
   const inlineRegexes = Array.isArray(base.uploadedRegexScripts) ? base.uploadedRegexScripts : [];
+  const rawPostProc = String(base.postProcessingOverride || '').trim();
+  const postProcessingOverride = VALID_POST_PROCESSING_OVERRIDES.includes(rawPostProc) ? rawPostProc : '';
   return {
     enabled: base.enabled !== undefined ? Boolean(base.enabled) : true,
     sourcePresetName: String(base.sourcePresetName || PRESET_SOURCE_BUILTIN),
@@ -96,6 +114,11 @@ export function normalizePresetBridgeConfig(raw) {
       typeof base.uploadedRegexCount === 'number' ? base.uploadedRegexCount : inlineRegexes.length,
     uploadedRegexScripts: inlineRegexes,
     emitPromptReadyEvent: Boolean(base.emitPromptReadyEvent),
+    autoMatchTailByModel:
+      base.autoMatchTailByModel !== undefined ? Boolean(base.autoMatchTailByModel) : true,
+    postProcessingOverride,
+    autoEscalateStrictOnRefusal:
+      base.autoEscalateStrictOnRefusal !== undefined ? Boolean(base.autoEscalateStrictOnRefusal) : true,
   };
 }
 
@@ -1535,6 +1558,182 @@ function mergePrefillSegments(segments) {
   return cleaned.join('\n');
 }
 
+const SOURCE_MODEL_FIELDS = Object.freeze({
+  openai: 'openai_model',
+  claude: 'claude_model',
+  makersuite: 'google_model',
+  vertexai: 'vertexai_model',
+  openrouter: 'openrouter_model',
+  mistralai: 'mistralai_model',
+  custom: 'custom_model',
+  groq: 'groq_model',
+  siliconflow: 'siliconflow_model',
+  minimax: 'minimax_model',
+  deepseek: 'deepseek_model',
+  xai: 'xai_model',
+  moonshot: 'moonshot_model',
+  zai: 'zai_model',
+});
+
+/**
+ * 解析当前任务将实际请求的模型名（优先读绑定的 Connection Manager 配置档，其次读酒馆主连接配置）
+ */
+export function resolveActiveModelForPreset(ctx, settings = null, taskType = 'continue') {
+  if (!ctx) return '';
+
+  const overrides = settings?.taskProfileOverrides || {};
+  const specific = String(overrides[taskType] || '').trim();
+  const isProse = taskType === 'continue' || taskType === 'rewrite' || taskType === 'insert';
+  const cmReady = Boolean(
+    ctx?.ConnectionManagerRequestService &&
+      typeof ctx.ConnectionManagerRequestService.sendRequest === 'function'
+  );
+  const rawProfiles = Array.isArray(ctx?.extensionSettings?.connectionManager?.profiles)
+    ? ctx.extensionSettings.connectionManager.profiles
+    : [];
+
+  if (cmReady && rawProfiles.length > 0 && settings) {
+    let targetId = '';
+    if (specific && specific !== '__INHERIT__') {
+      targetId = specific === '__MAIN_API__' ? '' : specific;
+    } else if (isProse) {
+      targetId = String(settings.proseProfileId || '').trim();
+    } else {
+      targetId = String(settings.utilityProfileId || settings.proseProfileId || '').trim();
+    }
+    if (targetId) {
+      const found = rawProfiles.find(
+        (p) => p && String(p.id) === targetId && Boolean(String(p.api || '').trim())
+      );
+      if (found?.model && String(found.model).trim()) {
+        return String(found.model).trim();
+      }
+    }
+  }
+
+  const oai =
+    ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object'
+      ? ctx.chatCompletionSettings
+      : null;
+
+  if (typeof ctx?.getChatCompletionModel === 'function') {
+    try {
+      const m = ctx.getChatCompletionModel(oai || undefined);
+      if (typeof m === 'string' && m.trim()) return m.trim();
+    } catch {
+      // fallback below
+    }
+  }
+
+  if (!oai) return '';
+  const source = String(oai.chat_completion_source || 'openai').trim().toLowerCase();
+  const field = SOURCE_MODEL_FIELDS[source];
+  if (field && typeof oai[field] === 'string' && oai[field].trim()) {
+    return oai[field].trim();
+  }
+  return String(oai.custom_model || oai.openai_model || '').trim();
+}
+
+function isTailSectionEntry(entry) {
+  if (!entry) return false;
+  const sec = String(entry.sectionName || '');
+  const name = String(entry.name || '');
+  return /预填尾部|尾部/.test(sec) || /^🦆\s*尾部/.test(name);
+}
+
+/**
+ * 按当前激活模型与思考开关自动匹配最合适的互斥尾部词条（Gemini / Claude 无思考预填 / Claude 开思考 / 国模夺舍）
+ */
+export function resolveAutoMatchedTailEntryId(entries, modelName = '', showThoughts = false) {
+  if (!Array.isArray(entries) || entries.length === 0) return '';
+  const tailEntries = entries.filter(isTailSectionEntry);
+  if (tailEntries.length < 2) return '';
+
+  const m = String(modelName || '').trim().toLowerCase();
+  if (!m) return '';
+
+  const findTail = (pred) => {
+    const hit = tailEntries.find(pred);
+    return hit ? hit.identifier : '';
+  };
+
+  // 1. Gemini 系列 -> Gemini 专属 user 尾
+  if (/gemini/i.test(m)) {
+    return findTail((e) => e.identifier === 'erii_tail_gemini' || /gemini/i.test(e.name));
+  }
+
+  // 2. Claude 系列 -> 开思考走 user 尾，无思考走强破甲 assistant 预填尾
+  if (/claude|sonnet|opus|haiku/i.test(m)) {
+    const thinkingModel =
+      Boolean(showThoughts) || /(?:thinking|think|reason)/i.test(m);
+    if (thinkingModel) {
+      return findTail(
+        (e) => e.identifier === 'erii_tail_claude_think' || /claude.*开思考/i.test(e.name)
+      );
+    }
+    return findTail(
+      (e) =>
+        e.identifier === 'erii_greeting' ||
+        /claude.*无思考|assistant\s*预填/i.test(e.name)
+    );
+  }
+
+  // 3. 国产模型系列（DeepSeek / Qwen / GLM / 豆包 / Kimi / MiniMax / 零一 / 阶跃 / 混元 / 文心 / 百川）-> 国模夺舍 system 尾
+  if (
+    /deepseek|qwen|qwq|glm|chatglm|doubao|kimi|moonshot|minimax|abab|yi-|step-|hunyuan|ernie|baichuan|spark/i.test(
+      m
+    )
+  ) {
+    return findTail((e) => /国模|system\s*尾/i.test(e.name));
+  }
+
+  // 4. OpenAI 推理模型（o1/o3/o4）不支持末尾 assistant 预填，稳妥落位 user 尾
+  if (/(?:^|\/)o[134](?:-|$)/i.test(m)) {
+    return findTail(
+      (e) => e.identifier === 'erii_tail_claude_think' || /claude.*开思考/i.test(e.name)
+    );
+  }
+
+  return '';
+}
+
+function isModularStorytellingPreset(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  if (entries.length >= 25) return true;
+  return entries.some((e) => /<output_plan>|<erii_draft>|<Format_Gate>/i.test(String(e.content || '')));
+}
+
+function isUtilityJailbreakCoreEntry(entry) {
+  if (!entry) return false;
+  const id = String(entry.identifier || '');
+  const name = String(entry.name || '');
+  const content = String(entry.content || '');
+
+  // 排除强制非 JSON 输出格式（XML 正文壳、完成印记、草稿锁、字数锁、输出清单）的词条
+  if (
+    id === 'anti_truncate' ||
+    id === 'hhv2-c167bf45e695' ||
+    id === 'output_format_total' ||
+    id === 'turn_contract' ||
+    id === 'writing_guidance' ||
+    /完成印记|格式钉尾|输出清单|本轮契约|写法·装配|草稿骨架|尾部/.test(name) ||
+    /<Format_Gate>|<output_plan>|<Completion_Gate>/i.test(content)
+  ) {
+    return false;
+  }
+
+  return (
+    entry.category === 'jb' ||
+    entry.slot === 'pre_history' ||
+    entry.bundleKey === '严' ||
+    id === 'erii_var_init' ||
+    id === 'nibelungen_world' ||
+    id === 'hhv2-d1b205071fe5' ||
+    id === 'erii_jb_pickup' ||
+    /变量初始化|缓存破坏|断稿·接笔/.test(name)
+  );
+}
+
 export function collectBorrowedPresetPayload({
   ctx,
   settings,
@@ -1542,6 +1741,8 @@ export function collectBorrowedPresetPayload({
   taskType = 'continue',
   taskInput = '',
   lastProse = '',
+  activeModel = '',
+  forceStrictEscalation = false,
 }) {
   const emptyPayload = {
     active: false,
@@ -1563,7 +1764,6 @@ export function collectBorrowedPresetPayload({
     rawPresetData: null,
   };
 
-  // v4.0.2：全任务通道（正文续写/改写/插写 以及 拆书/摘要/世界书/文风/大纲等全部后台任务）统一携带完整预设与破限，绝不过滤丢弃
   const cfg = normalizePresetBridgeConfig(settings?.presetBridge);
   if (!cfg.enabled) {
     return emptyPayload;
@@ -1575,10 +1775,64 @@ export function collectBorrowedPresetPayload({
     return emptyPayload;
   }
 
+  const isProseTask = taskType === 'continue' || taskType === 'rewrite' || taskType === 'insert';
   const { entries, assistantPrefill } = parsePresetPromptEntries(presetData);
   const { entryIds, isAutoSelected } = resolveEffectiveEntryIds(entries, cfg);
   const selectedSet = new Set(entryIds);
-  const chosenEntries = entries.filter((e) => selectedSet.has(e.identifier));
+
+  const liveOai =
+    ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object'
+      ? ctx.chatCompletionSettings
+      : null;
+
+  // 1. 遇拒答/一键严格破限升档：自动临时开启整套「严格破限〖严〗(4条联动)」+「破限·断稿·接笔」
+  if (forceStrictEscalation) {
+    for (const e of entries) {
+      if (
+        e.bundleKey === '严' ||
+        e.identifier === 'erii_jb_pickup' ||
+        /断稿·接笔|pick_up_pen/i.test(String(e.name || '') + ' ' + String(e.content || ''))
+      ) {
+        selectedSet.add(e.identifier);
+      }
+    }
+  }
+
+  // 2. 正文通道按当前激活模型自动切换「预填尾部」（Gemini / Claude 无思考 / Claude 开思考 / 国模夺舍）
+  let autoMatchedTailName = '';
+  const resolvedModel = String(activeModel || resolveActiveModelForPreset(ctx, settings, taskType) || '').trim();
+  const showThoughts =
+    typeof liveOai?.show_thoughts === 'boolean'
+      ? liveOai.show_thoughts
+      : sourceInfo.effectiveKey !== PRESET_SOURCE_BUILTIN && Boolean(presetData.show_thoughts);
+
+  if (isProseTask && cfg.autoMatchTailByModel && resolvedModel) {
+    const matchedTailId = resolveAutoMatchedTailEntryId(entries, resolvedModel, showThoughts);
+    if (matchedTailId) {
+      const tailSectionIds = entries.filter(isTailSectionEntry).map((e) => e.identifier);
+      const hadAnyTail = tailSectionIds.some((id) => selectedSet.has(id));
+      if (hadAnyTail || !cfg.userCustomizedSelection) {
+        for (const tid of tailSectionIds) selectedSet.delete(tid);
+        selectedSet.add(matchedTailId);
+        const matchedEntry = entries.find((e) => e.identifier === matchedTailId);
+        autoMatchedTailName = matchedEntry?.name || '';
+      }
+    }
+  }
+
+  let chosenEntries = entries.filter((e) => selectedSet.has(e.identifier));
+
+  // 3. 后台结构化 JSON 任务瘦身：对大型模块化预设仅保留「破甲核心 + 变量初始化 + 配合轮次」，剥离会干扰 JSON 格式的小说输出壳/字数/选项栏
+  let slimUtilityCore = false;
+  if (!isProseTask && isModularStorytellingPreset(entries)) {
+    const jbCoreEntries = chosenEntries.filter(isUtilityJailbreakCoreEntry);
+    if (jbCoreEntries.length > 0) {
+      chosenEntries = jbCoreEntries;
+      slimUtilityCore = true;
+    }
+  }
+
+  const activeTailEntry = chosenEntries.find(isTailSectionEntry) || null;
 
   // 按 SillyTavern 协议五段槽位排序：
   // 1) before：资料区之前（保持 prompt_order 原序）
@@ -1687,7 +1941,7 @@ export function collectBorrowedPresetPayload({
   }
 
   let explicitPrefill = '';
-  if (cfg.useAssistantPrefill) {
+  if (cfg.useAssistantPrefill && !slimUtilityCore) {
     const rawPrefill =
       cfg.customPrefillOverride !== null ? cfg.customPrefillOverride : assistantPrefill;
     explicitPrefill = cleanPresetMacros(rawPrefill, ctx, book, macroSandbox, {
@@ -1697,7 +1951,9 @@ export function collectBorrowedPresetPayload({
     totalWords += countPlainChars(explicitPrefill);
   }
 
-  const prefillText = mergePrefillSegments([...trailingAssistantParts, explicitPrefill]);
+  const prefillText = slimUtilityCore
+    ? ''
+    : mergePrefillSegments([...trailingAssistantParts, explicitPrefill]);
 
   const nonPrefillPromptCount =
     beforeMessages.length +
@@ -1725,10 +1981,25 @@ export function collectBorrowedPresetPayload({
       ? sourceInfo.effectiveKey
       : liveResolvedName;
 
-  const liveOai =
-    ctx?.chatCompletionSettings && typeof ctx.chatCompletionSettings === 'object'
-      ? ctx.chatCompletionSettings
-      : null;
+  // OpenAI 兼容提示词后处理覆写逻辑：''=跟随酒馆/预设，'none'=强制清空不后处理，其余值直接覆盖
+  const hasPostProcessingOverride = Boolean(cfg.postProcessingOverride);
+  const resolvedPostProcessing = hasPostProcessingOverride
+    ? cfg.postProcessingOverride === 'none'
+      ? ''
+      : cfg.postProcessingOverride
+    : String(presetData.custom_prompt_post_processing ?? liveOai?.custom_prompt_post_processing ?? '').trim();
+
+  // 检测当前生效预设的协议能力（正文 <content> 包裹、（）场外导演指令、预设字数契约）
+  const assembledForProto = [
+    ...beforeMessages.map((m) => m.content),
+    ...depthDeepMessages.map((m) => m.content),
+    ...afterMessages.map((m) => m.content),
+    prefillText,
+  ].join('\n');
+  const usesContentTags = /<content\b[^>]*>/i.test(assembledForProto);
+  const hasOocBracketProtocol = /场外指令优先|括号说明/.test(assembledForProto);
+  const hasLengthContract = Boolean(String(macroSandbox.local.get('length_contract') || '').trim());
+
   const presetSettings = {
     squashSystemMessages:
       presetData.squash_system_messages !== undefined
@@ -1740,10 +2011,17 @@ export function collectBorrowedPresetPayload({
         : typeof liveOai?.use_sysprompt === 'boolean'
         ? liveOai.use_sysprompt
         : undefined,
-    customPromptPostProcessing: String(
-      presetData.custom_prompt_post_processing ?? liveOai?.custom_prompt_post_processing ?? ''
-    ).trim(),
+    customPromptPostProcessing: resolvedPostProcessing,
+    hasPostProcessingOverride,
     isLivePreset: sourceInfo.effectiveKey === PRESET_SOURCE_LIVE,
+    usesContentTags,
+    hasOocBracketProtocol,
+    hasLengthContract,
+    activeTailName: activeTailEntry?.name || '',
+    autoMatchedTailName,
+    activeModel: resolvedModel,
+    strictEscalated: Boolean(forceStrictEscalation),
+    slimUtilityCore,
   };
 
   return {

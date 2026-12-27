@@ -5,8 +5,8 @@
  * 3. 在流式/非流式生成完成后，正文主通道自动串联执行酒馆预设正则清洗与标准词表误写自愈，后台分析提炼副通道（summary / volume_summary / threads / worldinfo / voice / consistency）100% 物理隔离。
  */
 
-import { stripReasoningAndFences } from './extractors.js';
-import { applyBorrowedRegexScripts } from './preset-bridge.js';
+import { stripReasoningAndFences, detectLLMRefusal } from './extractors.js';
+import { applyBorrowedRegexScripts, collectBorrowedPresetPayload } from './preset-bridge.js';
 import { enforceGlossaryOnProseText } from './consistency.js';
 import { formatStreamingPreview } from './context-engine.js';
 
@@ -284,11 +284,14 @@ export function buildMainChatCompletionRequestData({
 
   const source = String(oai.chat_completion_source || '').trim();
   const model = resolveMainChatCompletionModel(ctx, oai);
-  const postProcessing = String(
-    presetPayload?.presetSettings?.customPromptPostProcessing ||
-      oai.custom_prompt_post_processing ||
-      ''
-  ).trim();
+  const hasPostProcOverride = Boolean(presetPayload?.presetSettings?.hasPostProcessingOverride);
+  const postProcessing = hasPostProcOverride
+    ? String(presetPayload?.presetSettings?.customPromptPostProcessing || '').trim()
+    : String(
+        presetPayload?.presetSettings?.customPromptPostProcessing ||
+          oai.custom_prompt_post_processing ||
+          ''
+      ).trim();
 
   const effectiveUseSysprompt =
     typeof presetPayload?.presetSettings?.useSysprompt === 'boolean'
@@ -305,7 +308,9 @@ export function buildMainChatCompletionRequestData({
 
   if (source) payload.chat_completion_source = source;
   if (model) payload.model = model;
-  if (postProcessing) payload.custom_prompt_post_processing = postProcessing;
+  if (hasPostProcOverride || postProcessing) {
+    payload.custom_prompt_post_processing = postProcessing;
+  }
   if (effectiveUseSysprompt !== undefined) payload.use_sysprompt = effectiveUseSysprompt;
 
   // OpenAI 兼容（custom）连接关键字段透传
@@ -456,42 +461,62 @@ export function buildFinalMessagesAndRawPayload({
       (storyAssistant || depthDeep.length > 0 || depthNear.length > 0 || preHistory.length > 0)
   );
 
+  const storyHistoryTurns =
+    Array.isArray(promptSegments?.storyHistoryTurns) && promptSegments.storyHistoryTurns.length >= 2
+      ? promptSegments.storyHistoryTurns.filter((t) => t && String(t.content || '').trim())
+      : null;
+
+  const pushStoryWithDepths = (taskText) => {
+    if (storyHistoryTurns && storyHistoryTurns.length >= 2) {
+      // 多轮已合规历史示范：前序轮次置于 depthDeep 之前，确保 depthDeep (D2) 严格落在「最后一条 assistant + 本轮 user 指令」前的精确深度 2
+      for (let i = 0; i < storyHistoryTurns.length - 1; i++) {
+        pushRoleMsg(storyHistoryTurns[i].role || 'assistant', storyHistoryTurns[i].content);
+      }
+      for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
+      const lastTurn = storyHistoryTurns[storyHistoryTurns.length - 1];
+      pushRoleMsg(lastTurn.role || 'assistant', lastTurn.content);
+      for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+      pushRoleMsg('user', taskText || '请紧接上文自然续写下一段正文。');
+      return;
+    }
+    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
+    pushRoleMsg('assistant', storyAssistant);
+    for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
+    pushRoleMsg('user', taskText || '请紧接上文自然续写下一段正文。');
+  };
+
   if (!hasSegmentedLayout) {
     for (const m of preHistory) pushRoleMsg(m?.role || 'system', m?.content);
     for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
     for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
     pushRoleMsg('user', cleanUser);
   } else if (preHistory.length > 0) {
-    // v4.2.2 原生酒馆破甲槽位对齐：
+    // v4.2.2 / v4.3.0 原生酒馆破甲槽位对齐：
     // 资料区背景（世界书/角色卡/记忆）落位在原预设 Marker 处（system），其后紧接「破限回应 / 配合」多轮对话，
-    // 破限确认结束后零打断直入 chatHistory（depth_deep -> 上文 assistant -> depth_near -> 本轮指令 user）
+    // 破限确认结束后零打断直入 chatHistory（前序合规轮次 -> depth_deep(D2) -> 末段上文 assistant -> depth_near -> 本轮指令 user）
     const bg = String(promptSegments.backgroundBlock || '').trim();
     const recent = String(promptSegments.recentProseBlock || '').trim();
     const task = String(promptSegments.taskBlock || '').trim();
     if (bg) pushRoleMsg('system', bg);
     for (const m of preHistory) pushRoleMsg(m?.role || 'system', m?.content);
-    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
-    if (storyAssistant) {
-      pushRoleMsg('assistant', storyAssistant);
-      for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
-      pushRoleMsg('user', task || '请紧接上文自然续写下一段正文。');
+    if (storyAssistant || storyHistoryTurns) {
+      pushStoryWithDepths(task);
     } else if (recent && depthNear.length > 0) {
+      for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
       pushRoleMsg('user', recent);
       for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
       pushRoleMsg('user', task || cleanUser);
     } else {
+      for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
       for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
       pushRoleMsg('user', [recent, task].filter(Boolean).join('\n\n') || cleanUser);
     }
-  } else if (storyAssistant) {
-    // v3.0 沉浸续接布局：背景档案(user) -> depth_deep -> 紧邻上文原文(assistant) -> depth_near -> 极简导演指令(user)
+  } else if (storyAssistant || storyHistoryTurns) {
+    // v3.0 / v4.3.0 沉浸续接布局：背景档案(user) -> 前序轮次 -> depth_deep(D2) -> 末段上文(assistant) -> depth_near -> 极简导演指令(user)
     const bg = String(promptSegments.backgroundBlock || '').trim();
     const task = String(promptSegments.taskBlock || '').trim();
     pushRoleMsg('user', bg || '请参考上文继续推进故事。');
-    for (const m of depthDeep) pushRoleMsg(m?.role || 'system', m?.content);
-    pushRoleMsg('assistant', storyAssistant);
-    for (const m of depthNear) pushRoleMsg(m?.role || 'system', m?.content);
-    pushRoleMsg('user', task || '请紧接上文自然续写下一段正文。');
+    pushStoryWithDepths(task);
   } else {
     const bg = String(promptSegments.backgroundBlock || '').trim();
     const recent = String(promptSegments.recentProseBlock || '').trim();
@@ -796,6 +821,7 @@ export async function executeRoutedLLMRequest({
   onStreamChunk = null,
   onFallbackWarn = null,
   onAbortableChange = null,
+  isStrictEscalationRetry = false,
 }) {
   if (!ctx) {
     throw new Error('未能获取到 SillyTavern 上下文对象');
@@ -848,30 +874,45 @@ export async function executeRoutedLLMRequest({
     }
   }
 
+  const pSet = presetPayload?.presetSettings || null;
+  const hasPostProcOverride = Boolean(pSet?.hasPostProcessingOverride);
+  const effectiveDefaultPostProc = hasPostProcOverride
+    ? String(pSet?.customPromptPostProcessing || '').trim()
+    : String(
+        pSet?.customPromptPostProcessing ||
+          ctx?.chatCompletionSettings?.custom_prompt_post_processing ||
+          ''
+      ).trim();
+
   lastTransportDiagnostics = {
     taskType,
     transport: 'pending',
     chatCompletionSource: String(ctx?.chatCompletionSettings?.chat_completion_source || ''),
     model: resolveMainChatCompletionModel(ctx),
-    postProcessing: String(
-      presetPayload?.presetSettings?.customPromptPostProcessing ||
-        ctx?.chatCompletionSettings?.custom_prompt_post_processing ||
-        ''
-    ).trim(),
+    postProcessing: effectiveDefaultPostProc,
     useSysprompt:
-      typeof presetPayload?.presetSettings?.useSysprompt === 'boolean'
-        ? presetPayload.presetSettings.useSysprompt
+      typeof pSet?.useSysprompt === 'boolean'
+        ? pSet.useSysprompt
         : typeof ctx?.chatCompletionSettings?.use_sysprompt === 'boolean'
         ? ctx.chatCompletionSettings.use_sysprompt
         : undefined,
-    squashSystemMessages: Boolean(presetPayload?.presetSettings?.squashSystemMessages),
+    squashSystemMessages: Boolean(pSet?.squashSystemMessages),
+    activeTailName: String(pSet?.activeTailName || ''),
+    autoMatchedTailName: String(pSet?.autoMatchedTailName || ''),
+    strictEscalated: Boolean(pSet?.strictEscalated || isStrictEscalationRetry),
+    autoEscalatedStrict: Boolean(isStrictEscalationRetry),
+    slimUtilityCore: Boolean(pSet?.slimUtilityCore),
+    refusalDetected: false,
+    refusalReason: '',
     messageCount: messages.length,
     strippedPrefill: false,
     fallbackReason: '',
     timestamp: Date.now(),
   };
 
+  let lastRawOutputForRefusal = '';
   const finalizeOutput = (rawStr) => {
+    lastRawOutputForRefusal = String(rawStr ?? '');
     const baseCleaned = cleanText(rawStr, stripThink);
     if (meta.channel !== 'prose' || skipRegexPostProcess) {
       return baseCleaned;
@@ -901,6 +942,66 @@ export async function executeRoutedLLMRequest({
     return glsRes.text;
   };
 
+  const maybeAutoEscalateOnRefusal = async (finalOutput) => {
+    if (meta.channel !== 'prose' || skipRegexPostProcess) {
+      return finalOutput;
+    }
+    const refusal = detectLLMRefusal(finalOutput, lastRawOutputForRefusal);
+    lastTransportDiagnostics = {
+      ...lastTransportDiagnostics,
+      refusalDetected: refusal.refused,
+      refusalReason: refusal.reason,
+    };
+
+    const canAutoEscalate =
+      refusal.refused &&
+      !isStrictEscalationRetry &&
+      settings?.presetBridge?.autoEscalateStrictOnRefusal !== false &&
+      Boolean(presetPayload?.active) &&
+      !Boolean(presetPayload?.presetSettings?.strictEscalated);
+
+    if (!canAutoEscalate) {
+      return finalOutput;
+    }
+
+    onFallbackWarn?.(
+      `检测到模型疑似拒答（${refusal.reason}），已自动启用「严格破限〖严〗+ 断稿接笔」升档重试…`
+    );
+
+    const escalatedPreset = collectBorrowedPresetPayload({
+      ctx,
+      settings,
+      book,
+      taskType,
+      taskInput: String(promptSegments?.taskBlock || prompt || '').slice(0, 1200),
+      lastProse: String(promptSegments?.storyAssistantBlock || '').slice(-1200),
+      forceStrictEscalation: true,
+    });
+
+    if (!escalatedPreset?.active) {
+      return finalOutput;
+    }
+
+    return await executeRoutedLLMRequest({
+      ctx,
+      settings,
+      book,
+      taskType,
+      systemPrompt,
+      prompt,
+      promptSegments,
+      presetPayload: escalatedPreset,
+      skipRegexPostProcess,
+      maxTokensOverride,
+      retryBaseDelayMs,
+      streamIdleTimeoutMs,
+      onStreamChunk,
+      onFallbackWarn,
+      onAbortableChange,
+      isStrictEscalationRetry: true,
+    });
+  };
+
   const hasTrailingAssistant =
     messages.length > 1 && messages[messages.length - 1]?.role === 'assistant';
 
@@ -924,7 +1025,10 @@ export async function executeRoutedLLMRequest({
       if (typeof presetPayload?.presetSettings?.useSysprompt === 'boolean') {
         cmOverridePayload.use_sysprompt = presetPayload.presetSettings.useSysprompt;
       }
-      if (
+      if (hasPostProcOverride) {
+        cmOverridePayload.custom_prompt_post_processing =
+          presetPayload.presetSettings.customPromptPostProcessing;
+      } else if (
         !targetProfile.promptPostProcessing &&
         presetPayload?.presetSettings?.customPromptPostProcessing
       ) {
@@ -938,10 +1042,11 @@ export async function executeRoutedLLMRequest({
         transport: 'connection_manager',
         chatCompletionSource: targetProfile.api || lastTransportDiagnostics.chatCompletionSource,
         model: targetProfile.model || lastTransportDiagnostics.model,
-        postProcessing:
-          targetProfile.promptPostProcessing ||
-          cmOverridePayload.custom_prompt_post_processing ||
-          '',
+        postProcessing: hasPostProcOverride
+          ? cmOverridePayload.custom_prompt_post_processing || ''
+          : targetProfile.promptPostProcessing ||
+            cmOverridePayload.custom_prompt_post_processing ||
+            '',
       };
 
       const sendCM = (attemptMessages, streamFlag, signal) => {
@@ -1015,12 +1120,18 @@ export async function executeRoutedLLMRequest({
 
       activeAbortControllers.add(localAbortController);
       onAbortableChange?.(true);
+      let cmOut = '';
       try {
-        return await runWithTransientRetry(
+        cmOut = await runWithTransientRetry(
           async () => {
             try {
               const out = await runCMAttempt(messages, rawPrefill);
-              if (!String(out || '').trim()) throw new Error('No message generated');
+              if (
+                !String(out || '').trim() &&
+                !(meta.channel === 'prose' && detectLLMRefusal('', lastRawOutputForRefusal).refused)
+              ) {
+                throw new Error('No message generated');
+              }
               return out;
             } catch (firstErr) {
               if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstErr)) {
@@ -1031,7 +1142,12 @@ export async function executeRoutedLLMRequest({
                 };
                 const strippedMsgs = stripTrailingAssistantMessages(messages);
                 const retryOut = await runCMAttempt(strippedMsgs, '');
-                if (!String(retryOut || '').trim()) throw new Error('No message generated');
+                if (
+                  !String(retryOut || '').trim() &&
+                  !(meta.channel === 'prose' && detectLLMRefusal('', lastRawOutputForRefusal).refused)
+                ) {
+                  throw new Error('No message generated');
+                }
                 return retryOut;
               }
               throw firstErr;
@@ -1048,6 +1164,7 @@ export async function executeRoutedLLMRequest({
         activeAbortControllers.delete(localAbortController);
         onAbortableChange?.(canAbortActiveRequest());
       }
+      return await maybeAutoEscalateOnRefusal(cmOut);
     }
 
     const reason = !cmReady
@@ -1121,7 +1238,7 @@ export async function executeRoutedLLMRequest({
           if (fullData.custom_url) {
             minimalOverride.custom_url = fullData.custom_url;
           }
-          if (fullData.custom_prompt_post_processing) {
+          if (fullData.custom_prompt_post_processing !== undefined) {
             minimalOverride.custom_prompt_post_processing = fullData.custom_prompt_post_processing;
           }
           if (fullData.use_sysprompt !== undefined) {
@@ -1130,6 +1247,9 @@ export async function executeRoutedLLMRequest({
           nativePayload = await ccs.presetToGeneratePayload(presetArg, {}, minimalOverride);
           if (fullData.use_sysprompt !== undefined) {
             nativePayload.use_sysprompt = fullData.use_sysprompt;
+          }
+          if (hasPostProcOverride) {
+            nativePayload.custom_prompt_post_processing = fullData.custom_prompt_post_processing;
           }
         } catch (builderErr) {
           console.warn(
@@ -1144,10 +1264,11 @@ export async function executeRoutedLLMRequest({
             chatCompletionSource:
               nativePayload.chat_completion_source || fullData.chat_completion_source || '',
             model: nativePayload.model || fullData.model || '',
-            postProcessing:
-              nativePayload.custom_prompt_post_processing ||
-              fullData.custom_prompt_post_processing ||
-              '',
+            postProcessing: hasPostProcOverride
+              ? fullData.custom_prompt_post_processing || ''
+              : nativePayload.custom_prompt_post_processing ||
+                fullData.custom_prompt_post_processing ||
+                '',
             useSysprompt: nativePayload.use_sysprompt,
           };
           return await ccs.sendRequest(nativePayload, true, signal);
@@ -1159,13 +1280,17 @@ export async function executeRoutedLLMRequest({
       if (fullData.use_sysprompt !== undefined) {
         reqData.use_sysprompt = fullData.use_sysprompt;
       }
+      if (hasPostProcOverride) {
+        reqData.custom_prompt_post_processing = fullData.custom_prompt_post_processing;
+      }
       lastTransportDiagnostics = {
         ...lastTransportDiagnostics,
         transport: typeof ccs.processRequest === 'function' ? 'ccs_process_request' : 'ccs_send_request',
         chatCompletionSource: reqData?.chat_completion_source || fullData.chat_completion_source || '',
         model: reqData?.model || fullData.model || '',
-        postProcessing:
-          reqData?.custom_prompt_post_processing || fullData.custom_prompt_post_processing || '',
+        postProcessing: hasPostProcOverride
+          ? fullData.custom_prompt_post_processing || ''
+          : reqData?.custom_prompt_post_processing || fullData.custom_prompt_post_processing || '',
         useSysprompt: reqData?.use_sysprompt,
       };
       if (typeof ccs.processRequest === 'function') {
@@ -1221,12 +1346,19 @@ export async function executeRoutedLLMRequest({
 
     activeAbortControllers.add(localAbortController);
     onAbortableChange?.(true);
+    let ccsSucceeded = false;
+    let ccsOut = '';
     try {
-      return await runWithTransientRetry(
+      ccsOut = await runWithTransientRetry(
         async () => {
           try {
             const out = await runCcsAttempt(messages, rawPrefill);
-            if (!String(out || '').trim()) throw new Error('No message generated');
+            if (
+              !String(out || '').trim() &&
+              !(meta.channel === 'prose' && detectLLMRefusal('', lastRawOutputForRefusal).refused)
+            ) {
+              throw new Error('No message generated');
+            }
             return out;
           } catch (firstCcsErr) {
             if (hasTrailingAssistant && isTrailingAssistantIncompatibleError(firstCcsErr)) {
@@ -1237,7 +1369,12 @@ export async function executeRoutedLLMRequest({
               };
               const strippedMsgs = stripTrailingAssistantMessages(messages);
               const retryOut = await runCcsAttempt(strippedMsgs, '');
-              if (!String(retryOut || '').trim()) throw new Error('No message generated');
+              if (
+                !String(retryOut || '').trim() &&
+                !(meta.channel === 'prose' && detectLLMRefusal('', lastRawOutputForRefusal).refused)
+              ) {
+                throw new Error('No message generated');
+              }
               return retryOut;
             }
             throw firstCcsErr;
@@ -1245,6 +1382,7 @@ export async function executeRoutedLLMRequest({
         },
         { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: localAbortController.signal }
       );
+      ccsSucceeded = true;
     } catch (ccsErr) {
       if (
         ccsErr?.message === '已手动中止当前生成请求' ||
@@ -1270,6 +1408,9 @@ export async function executeRoutedLLMRequest({
     } finally {
       activeAbortControllers.delete(localAbortController);
       onAbortableChange?.(canAbortActiveRequest());
+    }
+    if (ccsSucceeded) {
+      return await maybeAutoEscalateOnRefusal(ccsOut);
     }
   }
 
@@ -1357,7 +1498,7 @@ export async function executeRoutedLLMRequest({
     throw new Error('当前 SillyTavern 版本不支持 generateRaw 或 ConnectionManagerRequestService 接口');
   }
 
-  return finalizeOutput(rawOut);
+  return await maybeAutoEscalateOnRefusal(finalizeOutput(rawOut));
 }
 
 export async function testProfileConnectivity(ctx, settings, profileId = '') {

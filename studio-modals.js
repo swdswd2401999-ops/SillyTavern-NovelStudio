@@ -45,6 +45,8 @@ import {
   normalizePresetBridgeConfig,
   resolveEffectivePresetSource,
   resolveEffectiveEntryIds,
+  resolveActiveModelForPreset,
+  resolveAutoMatchedTailEntryId,
   listTavernPresets,
   loadTavernPresetData,
   parsePresetPromptEntries,
@@ -707,6 +709,42 @@ export function buildDrawerModalElement() {
             </div>
 
             <div id="ns-preset-prompts-subview" class="ns-stack-sm">
+              <div class="ns-card ns-stack-sm ns-jb-quick-card">
+                <div class="ns-row-between" style="flex-wrap:wrap; gap:6px;">
+                  <strong style="font-size:12.5px;">破甲与 OpenAI 兼容中转快捷调优</strong>
+                  <span id="ns-preset-auto-tail-hint" style="font-size:11.5px; color:var(--ns-text-muted);"></span>
+                </div>
+                <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:12.5px;">
+                  <label class="ns-inline-check" title="一键同步开关整套「严格破限·誊录协议〖严〗」（含阶段一、配合user/绘梨衣、阶段二共 4 条）">
+                    <input id="ns-preset-quick-strict-cb" type="checkbox" /> 严格破限 〖严〗（4条联动）
+                  </label>
+                  <label class="ns-inline-check" title="在前缀注入随机缓存破坏码，缓解 OpenAI 兼容中转/反代因提示词缓存命中导致的 429 或拒绝">
+                    <input id="ns-preset-quick-cachebust-cb" type="checkbox" /> 中转防 429 缓存破坏
+                  </label>
+                  <label class="ns-inline-check" title="根据酒馆当前激活模型自动切换对应预填尾部（Gemini / Claude 无思考预填 / Claude 开思考 / 国模夺舍）">
+                    <input id="ns-preset-auto-tail-cb" type="checkbox" checked /> 按当前模型自动选尾
+                  </label>
+                  <label class="ns-inline-check" title="正文通道检测到模型拒答或空壳输出时，自动临时开启「严格破限〖严〗+ 断稿接笔」重抽一次">
+                    <input id="ns-preset-auto-escalate-cb" type="checkbox" checked /> 遇拒答自动升档严格破限
+                  </label>
+                </div>
+                <div class="ns-row-between" style="flex-wrap:wrap; gap:8px; padding-top:6px; border-top:1px solid var(--ns-border); font-size:12px;">
+                  <span title="OpenAI 兼容反代常会忽略或重排对话中间的 system 破甲消息，按模型选择 semi/strict 可将中途 system 安全转译保留">
+                    OpenAI 兼容提示词后处理（防中途破甲 system 丢失）
+                  </span>
+                  <select id="ns-preset-postproc-select" class="ns-select" style="width:auto; min-width:210px;">
+                    <option value="">跟随酒馆主连接 / 预设原值（默认）</option>
+                    <option value="semi">semi（半严格 · 保留首系统，合并中途系统，推荐）</option>
+                    <option value="strict">strict（严格交替 · 兼容挑剔的 Claude/Gemini 反代）</option>
+                    <option value="merge">merge（合并连续同角色消息）</option>
+                    <option value="single">single（压为单条 user · 仅极简兼容端点）</option>
+                    <option value="semi_tools">semi_tools（半严格 + 工具）</option>
+                    <option value="strict_tools">strict_tools（严格交替 + 工具）</option>
+                    <option value="merge_tools">merge_tools（合并同角色 + 工具）</option>
+                    <option value="none">强制关闭后处理（原样透传全部消息角色）</option>
+                  </select>
+                </div>
+              </div>
               <div class="ns-row-between" style="flex-wrap:wrap; gap:6px;">
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   <button id="ns-preset-smart-select-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">同步全部启用项（含破限）</button>
@@ -799,7 +837,9 @@ export function buildDrawerModalElement() {
                   <input id="ns-pref-asst-cont-cb" type="checkbox" checked /> 沉浸式 Assistant 上文续接（推荐）
                 </label>
                 <label class="ns-inline-check"><input id="ns-pref-streaming-cb" type="checkbox" checked /> 实时流式吐字预览</label>
-                <label class="ns-inline-check"><input id="ns-pref-char-cb" type="checkbox" checked /> 携带当前角色卡设定</label>
+                <label class="ns-inline-check" title="若当前写的是独立原创长篇，且酒馆主界面打开了无关角色卡，建议关闭此项以防角色设定串台">
+                  <input id="ns-pref-char-cb" type="checkbox" checked /> 携带酒馆当前角色卡（写独立小说建议关）
+                </label>
                 <label class="ns-inline-check"><input id="ns-pref-wi-cb" type="checkbox" checked /> 注入匹配的世界书条目</label>
                 <label class="ns-inline-check"><input id="ns-pref-mem-cb" type="checkbox" checked /> 注入双层前情与跨卷唤醒</label>
                 <label class="ns-inline-check"><input id="ns-pref-threads-cb" type="checkbox" checked /> 注入未解悬念线索</label>
@@ -2038,11 +2078,20 @@ export function renderPresetBridgePane(autoRec = false) {
   const enabledCb = document.getElementById('ns-preset-enabled-cb');
   const regexCb = document.getElementById('ns-regex-enabled-cb');
   const emitHookCb = document.getElementById('ns-preset-emit-hook-cb');
+  const quickStrictCb = document.getElementById('ns-preset-quick-strict-cb');
+  const quickCacheBustCb = document.getElementById('ns-preset-quick-cachebust-cb');
+  const autoTailCb = document.getElementById('ns-preset-auto-tail-cb');
+  const autoEscalateCb = document.getElementById('ns-preset-auto-escalate-cb');
+  const postProcSel = document.getElementById('ns-preset-postproc-select');
+  const autoTailHintEl = document.getElementById('ns-preset-auto-tail-hint');
   if (!sourceSel || !entriesListEl) return;
 
   if (enabledCb) enabledCb.checked = Boolean(cfg.enabled);
   if (regexCb) regexCb.checked = Boolean(cfg.regexEnabled);
   if (emitHookCb) emitHookCb.checked = Boolean(cfg.emitPromptReadyEvent);
+  if (autoTailCb) autoTailCb.checked = cfg.autoMatchTailByModel !== false;
+  if (autoEscalateCb) autoEscalateCb.checked = cfg.autoEscalateStrictOnRefusal !== false;
+  if (postProcSel) postProcSel.value = cfg.postProcessingOverride || '';
 
   const { options } = listTavernPresets(ctx, cfg, settings);
   if (!options.some((o) => o.value === cfg.sourcePresetName)) cfg.sourcePresetName = options[0]?.value || PRESET_SOURCE_BUILTIN;
@@ -2071,6 +2120,41 @@ export function renderPresetBridgePane(autoRec = false) {
   const selSet = new Set(effectiveIds);
   const checkedEntries = entries.filter((e) => selSet.has(e.identifier));
 
+  // 同步快捷开关状态（严格破限〖严〗4条联动、缓存破坏防429、当前模型自动选尾提示）
+  const strictBundleIds = entries.filter((e) => e.bundleKey === '严').map((e) => e.identifier);
+  if (quickStrictCb) {
+    quickStrictCb.disabled = strictBundleIds.length === 0;
+    const strictOnCount = strictBundleIds.filter((id) => selSet.has(id)).length;
+    quickStrictCb.checked = strictBundleIds.length > 0 && strictOnCount === strictBundleIds.length;
+    quickStrictCb.indeterminate = strictOnCount > 0 && strictOnCount < strictBundleIds.length;
+  }
+  const cacheBustEntry = entries.find(
+    (e) => e.identifier === 'hhv2-d1b205071fe5' || /缓存破坏/.test(String(e.name || ''))
+  );
+  if (quickCacheBustCb) {
+    quickCacheBustCb.disabled = !cacheBustEntry;
+    quickCacheBustCb.checked = Boolean(cacheBustEntry && selSet.has(cacheBustEntry.identifier));
+  }
+  if (autoTailHintEl) {
+    const activeModel = resolveActiveModelForPreset(ctx, settings, 'continue');
+    const showThoughts =
+      typeof ctx?.chatCompletionSettings?.show_thoughts === 'boolean'
+        ? ctx.chatCompletionSettings.show_thoughts
+        : resolvedSource.effectiveKey !== PRESET_SOURCE_BUILTIN && Boolean(presetData?.show_thoughts);
+    const matchedTailId =
+      cfg.autoMatchTailByModel !== false && activeModel
+        ? resolveAutoMatchedTailEntryId(entries, activeModel, showThoughts)
+        : '';
+    const matchedEntry = matchedTailId ? entries.find((e) => e.identifier === matchedTailId) : null;
+    if (matchedEntry) {
+      autoTailHintEl.textContent = `当前模型 ${activeModel} → 自动落位：${matchedEntry.name}`;
+    } else if (activeModel) {
+      autoTailHintEl.textContent = `当前模型：${activeModel}`;
+    } else {
+      autoTailHintEl.textContent = '';
+    }
+  }
+
   if (prefillCb) prefillCb.checked = Boolean(cfg.useAssistantPrefill);
   if (prefillInput) {
     prefillInput.value = cfg.customPrefillOverride !== null ? cfg.customPrefillOverride : assistantPrefill;
@@ -2081,14 +2165,18 @@ export function renderPresetBridgePane(autoRec = false) {
       cfg.userCustomizedSelection &&
       (origEnabledIds.length !== effectiveIds.length ||
         origEnabledIds.some((id) => !selSet.has(id)));
-    const postProc = String(
-      presetData?.custom_prompt_post_processing ?? ctx?.chatCompletionSettings?.custom_prompt_post_processing ?? ''
-    ).trim();
+    const postProc = cfg.postProcessingOverride
+      ? cfg.postProcessingOverride === 'none'
+        ? '强制关闭'
+        : cfg.postProcessingOverride
+      : String(
+          presetData?.custom_prompt_post_processing ?? ctx?.chatCompletionSettings?.custom_prompt_post_processing ?? ''
+        ).trim();
     const flags = [];
     if (presetData?.squash_system_messages) flags.push('压缩System');
     if (postProc && postProc !== 'none') flags.push(`后处理:${postProc}`);
     const flagStr = flags.length ? ` · ${flags.join(' / ')}` : '';
-    const driftStr = hasDrift ? ' · 已自定义勾选（点「还原预设开关」同步酒馆最新改动）' : '';
+    const driftStr = hasDrift ? ' · 已自定义勾选（点「还原预设开关」同步预设默认）' : '';
     statsEl.textContent = entries.length
       ? `已启用 ${checkedEntries.length}/${entries.length} 条${flagStr}${driftStr}`
       : '当前无可用预设条目';
@@ -3793,6 +3881,63 @@ export function bindDrawerModalEvents() {
   document.getElementById('ns-preset-emit-hook-cb')?.addEventListener('change', (e) => {
     getSettings().presetBridge.emitPromptReadyEvent = e.target.checked;
     saveSettings();
+  });
+  document.getElementById('ns-preset-quick-strict-cb')?.addEventListener('change', (e) => {
+    const ctx = getSTContext();
+    const s = getSettings();
+    const cfg = normalizePresetBridgeConfig(s.presetBridge);
+    const resolved = resolveEffectivePresetSource(ctx, cfg, s, 'continue');
+    const pData = loadTavernPresetData(ctx, resolved.effectiveKey, cfg, s, 'continue');
+    const { entries } = parsePresetPromptEntries(pData);
+    const strictIds = entries.filter((x) => x.bundleKey === '严').map((x) => x.identifier);
+    if (!strictIds.length) return;
+    const set = new Set(resolveEffectiveEntryIds(entries, cfg).entryIds);
+    for (const id of strictIds) {
+      if (e.target.checked) set.add(id);
+      else set.delete(id);
+    }
+    s.presetBridge.selectedEntryIds = Array.from(set);
+    s.presetBridge.userCustomizedSelection = true;
+    s.presetBridge.manualEmptySelection = s.presetBridge.selectedEntryIds.length === 0;
+    saveSettings();
+    renderPresetBridgePane(false);
+    updateTopNavStatusIndicators();
+    notify('info', e.target.checked ? `已联动开启「严格破限〖严〗」全部 ${strictIds.length} 条` : '已联动关闭「严格破限〖严〗」');
+  });
+  document.getElementById('ns-preset-quick-cachebust-cb')?.addEventListener('change', (e) => {
+    const ctx = getSTContext();
+    const s = getSettings();
+    const cfg = normalizePresetBridgeConfig(s.presetBridge);
+    const resolved = resolveEffectivePresetSource(ctx, cfg, s, 'continue');
+    const pData = loadTavernPresetData(ctx, resolved.effectiveKey, cfg, s, 'continue');
+    const { entries } = parsePresetPromptEntries(pData);
+    const target = entries.find(
+      (x) => x.identifier === 'hhv2-d1b205071fe5' || /缓存破坏/.test(String(x.name || ''))
+    );
+    if (!target) return;
+    const set = new Set(resolveEffectiveEntryIds(entries, cfg).entryIds);
+    if (e.target.checked) set.add(target.identifier);
+    else set.delete(target.identifier);
+    s.presetBridge.selectedEntryIds = Array.from(set);
+    s.presetBridge.userCustomizedSelection = true;
+    s.presetBridge.manualEmptySelection = s.presetBridge.selectedEntryIds.length === 0;
+    saveSettings();
+    renderPresetBridgePane(false);
+    updateTopNavStatusIndicators();
+  });
+  document.getElementById('ns-preset-auto-tail-cb')?.addEventListener('change', (e) => {
+    getSettings().presetBridge.autoMatchTailByModel = e.target.checked;
+    saveSettings();
+    renderPresetBridgePane(false);
+  });
+  document.getElementById('ns-preset-auto-escalate-cb')?.addEventListener('change', (e) => {
+    getSettings().presetBridge.autoEscalateStrictOnRefusal = e.target.checked;
+    saveSettings();
+  });
+  document.getElementById('ns-preset-postproc-select')?.addEventListener('change', (e) => {
+    getSettings().presetBridge.postProcessingOverride = String(e.target.value || '').trim();
+    saveSettings();
+    renderPresetBridgePane(false);
   });
   document.getElementById('ns-preset-search-input')?.addEventListener('input', () => {
     renderPresetBridgePane(false);

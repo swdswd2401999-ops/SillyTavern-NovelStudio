@@ -39,6 +39,7 @@ import {
   describeTaskRoute,
   getLastProseRegexReport,
   getLastProseGlossaryReport,
+  getLastTransportDiagnostics,
   abortActiveRoutedRequest,
 } from './llm-router.js';
 
@@ -446,6 +447,7 @@ function buildStudioDOM() {
               <button id="ns-review-discard-btn" class="ns-btn ns-btn-danger ns-btn-sm" type="button">放弃</button>
               <button id="ns-review-abort-btn" class="ns-btn ns-btn-danger ns-btn-sm ns-hidden" type="button">中止生成</button>
               <button id="ns-review-refine-toggle-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="附带修正意见重新生成一版">改意见</button>
+              <button id="ns-review-strict-retry-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="临时叠加「严格破限〖严〗(4条联动)+ 断稿接笔」重抽一版">⚡ 严格破限重抽</button>
               <button id="ns-review-retry-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">再来一版</button>
               <button id="ns-review-accept-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button">采纳写入</button>
             </div>
@@ -1665,6 +1667,7 @@ function renderReviewDrawerUI() {
   const refineToggleBtn = document.getElementById('ns-review-refine-toggle-btn');
   const acceptBtn = document.getElementById('ns-review-accept-btn');
   const retryBtn = document.getElementById('ns-review-retry-btn');
+  const strictRetryBtn = document.getElementById('ns-review-strict-retry-btn');
   const abortBtn = document.getElementById('ns-review-abort-btn');
   const discardBtn = document.getElementById('ns-review-discard-btn');
   if (!drawer || !newTextEl || !titleEl) return;
@@ -1733,12 +1736,23 @@ function renderReviewDrawerUI() {
     }
   }
 
+  const lastDiag = getLastTransportDiagnostics();
+  const refusalFlag = Boolean(!rev.isStreaming && lastDiag?.refusalDetected);
+
   if (acceptBtn) {
     acceptBtn.disabled = rev.isStreaming || !activeCand.text?.trim();
     acceptBtn.textContent = rev.mode === 'continue' ? '采纳追加正文' : rev.mode === 'insert' ? '插入至光标处' : '替换原选段';
   }
   if (retryBtn) {
     retryBtn.classList.toggle('ns-hidden', Boolean(rev.isStreaming));
+  }
+  if (strictRetryBtn) {
+    strictRetryBtn.classList.toggle('ns-hidden', Boolean(rev.isStreaming));
+    strictRetryBtn.classList.toggle('ns-btn-danger', refusalFlag);
+    strictRetryBtn.classList.toggle('ns-btn-ghost', !refusalFlag);
+    strictRetryBtn.title = refusalFlag
+      ? `检测到疑似拒答（${lastDiag?.refusalReason || ''}），点此立即叠加「严格破限〖严〗+ 断稿接笔」重抽`
+      : '临时叠加「严格破限〖严〗(4条联动)+ 断稿接笔」重抽一版';
   }
   if (abortBtn) {
     abortBtn.classList.toggle('ns-hidden', !rev.isStreaming);
@@ -1748,6 +1762,8 @@ function renderReviewDrawerUI() {
   }
 
   const rxParts = [];
+  if (lastDiag?.strictEscalated && !rev.isStreaming) rxParts.push('严格破限');
+  if (refusalFlag) rxParts.push('疑似拒答');
   if (activeCand.regexHits > 0) rxParts.push(`正则${activeCand.regexHits}`);
   if (activeCand.glossaryFixes > 0) rxParts.push(`词表${activeCand.glossaryFixes}`);
   if (activeCand.overlapStrippedChars > 0) rxParts.push(`去复读${activeCand.overlapStrippedChars}字`);
@@ -2025,7 +2041,11 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
   }
 }
 
-async function handleRunContinuation(appendCandidate = false, retryFeedback = '') {
+async function handleRunContinuation(
+  appendCandidate = false,
+  retryFeedback = '',
+  forceStrictEscalation = false
+) {
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
   const settings = getSettings();
@@ -2033,12 +2053,21 @@ async function handleRunContinuation(appendCandidate = false, retryFeedback = ''
   const maxCtx = Number(settings.maxContextChars) || 6000;
   await runStreamingProseTask(
     'continue',
-    () => buildContinuationRequest(book, chapter, targetWords, maxCtx, { retryFeedback }),
+    () =>
+      buildContinuationRequest(book, chapter, targetWords, maxCtx, {
+        retryFeedback,
+        forceStrictEscalation,
+      }),
     { mode: 'continue', chapterId: chapter.id, rangeStart: chapter.content.length, rangeEnd: chapter.content.length, lastInstruction: retryFeedback, appendCandidate }
   );
 }
 
-async function handleRunRewrite(overrideInstruction = null, appendCandidate = false, forceFullChapter = false) {
+async function handleRunRewrite(
+  overrideInstruction = null,
+  appendCandidate = false,
+  forceFullChapter = false,
+  forceStrictEscalation = false
+) {
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
   const fullText = chapter.content || '';
@@ -2057,12 +2086,16 @@ async function handleRunRewrite(overrideInstruction = null, appendCandidate = fa
   const instr = (overrideInstruction ?? document.getElementById('ns-rewrite-instruction')?.value ?? '').trim();
   await runStreamingProseTask(
     'rewrite',
-    () => buildRewriteRequest(book, chapter, rStart, rEnd, instr),
+    () => buildRewriteRequest(book, chapter, rStart, rEnd, instr, { forceStrictEscalation }),
     { mode: 'rewrite', chapterId: chapter.id, rangeStart: rStart, rangeEnd: rEnd, originalText: fullText.slice(rStart, rEnd), lastInstruction: instr, appendCandidate }
   );
 }
 
-async function handleRunInlineInsert(appendCandidate = false, overrideInstruction = null) {
+async function handleRunInlineInsert(
+  appendCandidate = false,
+  overrideInstruction = null,
+  forceStrictEscalation = false
+) {
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
   const editor = document.getElementById('ns-editor-textarea');
@@ -2076,7 +2109,10 @@ async function handleRunInlineInsert(appendCandidate = false, overrideInstructio
   document.getElementById('ns-inline-insert-bar')?.classList.add('ns-hidden');
   await runStreamingProseTask(
     'insert',
-    () => buildInlineInsertRequest(book, chapter, cursorPos, instr, targetWords),
+    () =>
+      buildInlineInsertRequest(book, chapter, cursorPos, instr, targetWords, {
+        forceStrictEscalation,
+      }),
     { mode: 'insert', chapterId: chapter.id, insertCursorPos: cursorPos, lastInstruction: instr, appendCandidate }
   );
 }
@@ -2300,6 +2336,7 @@ function setGeneratingUI(busy, statusMsg = '') {
     'ns-full-rewrite-btn',
     'ns-rewrite-btn',
     'ns-review-retry-btn',
+    'ns-review-strict-retry-btn',
     'ns-refresh-bible-btn',
     'ns-wi-run-extract-btn',
     'ns-wi-sync-confirm-btn',
@@ -3193,6 +3230,13 @@ function bindStudioEvents() {
     if (m === 'continue') handleRunContinuation(true, runtimeState.review.lastInstruction || '');
     else if (m === 'insert') handleRunInlineInsert(true, runtimeState.review.lastInstruction || '');
     else handleRunRewrite(runtimeState.review.lastInstruction, true);
+  });
+  document.getElementById('ns-review-strict-retry-btn')?.addEventListener('click', () => {
+    const m = runtimeState.review.mode;
+    notify('info', '已临时叠加「严格破限〖严〗+ 断稿接笔」重抽一版…');
+    if (m === 'continue') handleRunContinuation(true, runtimeState.review.lastInstruction || '', true);
+    else if (m === 'insert') handleRunInlineInsert(true, runtimeState.review.lastInstruction || '', true);
+    else handleRunRewrite(runtimeState.review.lastInstruction, true, false, true);
   });
 
   // 右栏导演与故事板事件
