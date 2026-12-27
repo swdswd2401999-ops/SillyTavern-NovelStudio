@@ -263,3 +263,94 @@ test('透视镜统计修正（inspectorMeta）：默认 Assistant 续接模式�
     delete globalThis.SillyTavern;
   }
 });
+
+test('故事圣经优先命中本章出场角色与线索，且容错解析数组/对象形态 summary（绝不输出 [object Object]）', () => {
+  const book = normalizeBookStructure({
+    bookTitle: '长篇圣经测试',
+    characterCards: Array.from({ length: 28 }, (_, i) => ({
+      id: `c_${i}`,
+      name: i === 27 ? '白衣剑圣' : `旧配角${i}`,
+      role: '配角',
+      state: `状态${i}`,
+      updatedAt: 1000 + i,
+    })),
+    plotThreads: Array.from({ length: 25 }, (_, i) => ({
+      id: `t_${i}`,
+      title: i === 24 ? '青铜残剑认主之谜' : `旧支线${i}`,
+      status: 'active',
+      latestNote: `进展${i}`,
+      updatedAt: 1000 + i,
+    })),
+    chapters: [
+      { id: 'ch99', title: '第99章 剑冢异变', content: '白衣剑圣踏步而出，腰间青铜残剑嗡鸣不止，直指殿中石碑。' },
+    ],
+  });
+
+  const req = buildSilentStoryBibleUpdateRequest(book, book.chapters[0], 'detailed');
+  assert.match(req.prompt, /白衣剑圣/, '第 28 号后期角色在本章出现时必须进入故事圣经提示词');
+  assert.match(req.prompt, /青铜残剑认主之谜/, '第 25 号活跃伏笔在本章命中时必须进入故事圣经提示词');
+
+  const parsedArr = parseSilentStoryBibleUpdateResult(
+    JSON.stringify({ summary: ['白衣剑圣现身剑冢。', '青铜残剑突然产生共鸣。'], characterUpdates: [] })
+  );
+  assert.equal(parsedArr.summary, '白衣剑圣现身剑冢。\n青铜残剑突然产生共鸣。');
+
+  const parsedObj = parseSilentStoryBibleUpdateResult(
+    JSON.stringify({ summary: { text: '对象包装的摘要正文内容。' }, characterUpdates: [] })
+  );
+  assert.equal(parsedObj.summary, '对象包装的摘要正文内容。');
+  assert.ok(!parsedObj.summary.includes('[object Object]'));
+});
+
+test('续写请求支持带修正意见重抽（retryFeedback）与自定义世界书字数预算（maxWorldInfoChars）', async () => {
+  const bigLoreA = '设定甲：' + '剑气纵横三万里。'.repeat(280);
+  const bigLoreB = '设定乙：' + '寒渊秘境禁制重重。'.repeat(280);
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      extensionSettings: {
+        novel_studio: {
+          includeCharCard: false,
+          includeWorldInfo: true,
+          maxWorldInfoChars: 10000,
+          injectMemorySummaries: false,
+          injectPlotThreads: false,
+          injectGlossary: false,
+          presetBridge: { enabled: false },
+          defaultSystemPrompt: '默认系统提示',
+        },
+      },
+      chatMetadata: {},
+      characters: [],
+      worldInfo: {
+        '大设定集': {
+          entries: {
+            0: { uid: 0, comment: '设定甲', key: ['沈青舟'], content: bigLoreA, constant: true, disable: false },
+            1: { uid: 1, comment: '设定乙', key: ['寒渊'], content: bigLoreB, constant: false, disable: false },
+          },
+        },
+      },
+      loadWorldInfo: async () => ({
+        entries: {
+          0: { uid: 0, comment: '设定甲', key: ['沈青舟'], content: bigLoreA, constant: true, disable: false },
+          1: { uid: 1, comment: '设定乙', key: ['寒渊'], content: bigLoreB, constant: false, disable: false },
+        },
+      }),
+    }),
+  };
+
+  try {
+    const book = normalizeBookStructure({
+      bookTitle: '大世界观测试',
+      linkedWorldBook: '大设定集',
+      chapters: [{ id: 'c1', title: '第1章', content: '沈青舟站在寒渊崖边，久久无言。', nextBeat: '踏入寒渊' }],
+    });
+    const req = await buildContinuationRequest(book, book.chapters[0], 1000, 4000, {
+      retryFeedback: '语气再冷峻克制一些，减少旁白解释',
+    });
+    assert.match(req.promptSegments.taskBlock, /语气再冷峻克制一些/, 'retryFeedback 必须注入本轮续写任务指令');
+    assert.match(req.promptSegments.backgroundBlock, /设定甲/, '扩大世界书预算后应包含第一条长设定');
+    assert.match(req.promptSegments.backgroundBlock, /设定乙/, '扩大世界书预算至 10000 后两条超长设定均应保留，不再被 3600 截断');
+  } finally {
+    delete globalThis.SillyTavern;
+  }
+});

@@ -128,6 +128,10 @@ import {
   loadBoundWorldEntriesForConsistency,
   splitNovelIntoChapters,
   formatNovelExport,
+  listCloudSyncedBooks,
+  uploadBookToTavernServer,
+  downloadBookFromTavernServer,
+  removeCloudSyncEntry,
 } from './state.js';
 
 import {
@@ -189,7 +193,7 @@ export function buildDrawerModalElement() {
             <button class="ns-sheet-pill" type="button" data-open-drawer="shelf">书架导入</button>
             <button class="ns-sheet-pill" type="button" data-open-drawer="wi">世界书</button>
             <button class="ns-sheet-pill" type="button" data-open-drawer="consistency">改错名</button>
-            <button class="ns-sheet-pill" type="button" data-open-drawer="settings">设置</button>
+            <button class="ns-sheet-pill" type="button" data-open-drawer="settings">预设/设置</button>
           </div>
         </div>
         <button id="ns-close-drawer-btn" class="ns-icon-btn" type="button" title="关闭 (Esc)">
@@ -241,6 +245,14 @@ export function buildDrawerModalElement() {
                   <select id="ns-ing-wi-book-select" class="ns-select"></select>
                   <button id="ns-ing-create-book-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="按当前书名新建并绑定专属世界书">+新建</button>
                 </div>
+              </div>
+              <div>
+                <div class="ns-field-label"><span>拆书并发度（按章序有序合盘）</span></div>
+                <select id="ns-ing-concurrency-select" class="ns-select">
+                  <option value="1" selected>1 路串行（最稳 · 逐章累积人物与词条）</option>
+                  <option value="2">2 路并发（约 2 倍提速 · 推荐）</option>
+                  <option value="3">3 路并发（约 3 倍极速 · 适合高限额 API）</option>
+                </select>
               </div>
             </div>
 
@@ -405,6 +417,18 @@ export function buildDrawerModalElement() {
                 <div class="ns-field-label"><span id="ns-shelf-snaps-title">历史去重快照</span></div>
                 <div id="ns-shelf-snaps-list" class="ns-stack-sm"></div>
               </div>
+            </div>
+            <div class="ns-card ns-stack-sm">
+              <div class="ns-row-between" style="flex-wrap:wrap; gap:8px;">
+                <div>
+                  <strong style="font-size:13px;">手机 ↔ 电脑跨端云同步（酒馆服务端）</strong>
+                  <div style="font-size:11.5px; color:var(--ns-text-muted); margin-top:2px;">
+                    将完整工程（正文 / 细纲 / 摘要 / 人物卡 / 伏笔 / 词表）托管至当前 SillyTavern 服务端，任意设备打开同一酒馆即可拉取续写。
+                  </div>
+                </div>
+                <button id="ns-cloud-sync-push-cur-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">推送当前书至云端</button>
+              </div>
+              <div id="ns-cloud-sync-list" class="ns-stack-sm"></div>
             </div>
             <div class="ns-card ns-row-between">
               <span style="font-size:12.5px; color:var(--ns-text-secondary);">酒馆聊天楼层双向同步</span>
@@ -777,6 +801,15 @@ export function buildDrawerModalElement() {
                   <option value="20000">近 20000 字</option>
                 </select>
               </div>
+              <div class="ns-row-between" style="padding-top:6px; border-top:1px solid var(--ns-border); font-size:12.5px;">
+                <span>单次世界书注入字数预算</span>
+                <select id="ns-wi-budget-select" class="ns-select" style="width:auto;">
+                  <option value="3600">3600 字（省流紧凑）</option>
+                  <option value="6000" selected>6000 字（长篇推荐）</option>
+                  <option value="10000">10000 字（大世界观）</option>
+                  <option value="16000">16000 字（超大设定集）</option>
+                </select>
+              </div>
             </div>
 
             <div class="ns-card ns-stack-sm">
@@ -952,8 +985,9 @@ export async function renderShelfAndSnapshots() {
             ${meta.volumeCount} 卷 · ${meta.chapterCount} 章 · ${formatWordCount(meta.totalWords)}
             ${meta.linkedWorldBook ? ` · 世界书: ${escapeHtml(meta.linkedWorldBook)}` : ''}
           </div>
-          <div style="display:flex; gap:6px; margin-top:4px;">
+          <div style="display:flex; gap:6px; margin-top:4px; flex-wrap:wrap;">
             ${isCur ? '' : `<button class="ns-btn ns-btn-primary ns-btn-sm ns-shelf-open-book" type="button" data-bid="${escapeHtml(meta.bookId)}">打开</button>`}
+            <button class="ns-btn ns-btn-subtle ns-btn-sm ns-shelf-push-cloud" type="button" data-bid="${escapeHtml(meta.bookId)}" title="推送完整工程至当前酒馆服务端以便手机/电脑跨端拉取">推云端</button>
             <button class="ns-btn ns-btn-subtle ns-btn-sm ns-shelf-export-book" type="button" data-bid="${escapeHtml(meta.bookId)}">备份 JSON</button>
             <button class="ns-btn ns-btn-danger ns-btn-sm ns-shelf-del-book" type="button" data-bid="${escapeHtml(meta.bookId)}">删除</button>
           </div>
@@ -987,6 +1021,25 @@ export async function renderShelfAndSnapshots() {
       await renderShelfAndSnapshots();
     });
   });
+  booksListEl.querySelectorAll('.ns-shelf-push-cloud').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.dataset.bid;
+      const b = targetId === current.bookId ? current : await dbGetBook(targetId);
+      if (!b) return;
+      btn.disabled = true;
+      btn.textContent = '推送中...';
+      try {
+        const meta = await uploadBookToTavernServer(b);
+        notify('success', `《${meta.bookTitle}》已同步至酒馆服务端（${meta.chapterCount} 章 / ${formatWordCount(meta.totalWords)}）`);
+        await renderShelfAndSnapshots();
+      } catch (err) {
+        notify('error', `推送云端失败：${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '推云端';
+      }
+    });
+  });
   booksListEl.querySelectorAll('.ns-shelf-export-book').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const b = await dbGetBook(btn.dataset.bid);
@@ -1018,6 +1071,70 @@ export async function renderShelfAndSnapshots() {
       await refreshQuickBookSelect();
     });
   });
+
+  // 渲染酒馆服务端跨端同步书单
+  const cloudListEl = document.getElementById('ns-cloud-sync-list');
+  if (cloudListEl) {
+    const cloudBooks = listCloudSyncedBooks();
+    cloudListEl.innerHTML = cloudBooks.length
+      ? cloudBooks
+          .map((cm) => {
+            const localMatch = books.find((x) => x.bookId === cm.bookId);
+            const localHint = localMatch
+              ? (Number(cm.updatedAt) || 0) > (Number(localMatch.updatedAt) || 0)
+                ? '<span class="ns-pill-tag ns-pill-gold">云端较新</span>'
+                : '<span class="ns-pill-tag">本地已存在</span>'
+              : '<span class="ns-pill-tag ns-pill-accent">云端新书</span>';
+            return `
+              <div class="ns-snapshot-item">
+                <div style="min-width:0;">
+                  <div style="font-weight:500; font-size:12.5px;">《${escapeHtml(cm.bookTitle || '未命名小说')}》 ${localHint}</div>
+                  <div style="font-size:11px; color:var(--ns-text-muted);">${formatTime(cm.updatedAt)} · ${cm.chapterCount || 0}章 / ${formatWordCount(cm.totalWords || 0)}</div>
+                </div>
+                <div style="display:flex; gap:5px; flex-shrink:0;">
+                  <button class="ns-btn ns-btn-primary ns-btn-sm ns-cloud-pull-btn" type="button" data-bid="${escapeHtml(cm.bookId)}">拉取到本地</button>
+                  <button class="ns-icon-btn ns-cloud-remove-btn" type="button" data-bid="${escapeHtml(cm.bookId)}" title="仅从同步索引移除">${iconSvg('close', true)}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : '<div style="font-size:12px; color:var(--ns-text-muted); padding:6px 2px;">尚无已同步书籍。点击右上「推送当前书至云端」，换手机或电脑打开同一酒馆即可一键拉取。</div>';
+
+    cloudListEl.querySelectorAll('.ns-cloud-pull-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (runtimeState.isGenerating || runtimeState.ingest.running) {
+          return notify('warning', '请先停止当前生成或拆书任务后再拉取云端书籍');
+        }
+        const bid = btn.dataset.bid;
+        const localExists = books.some((x) => x.bookId === bid);
+        if (localExists && !globalThis.confirm('本地已有该书籍，拉取云端版本将覆盖本地进度（覆盖前会自动留备份快照），确定拉取吗？')) {
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = '拉取中...';
+        try {
+          const pulled = await downloadBookFromTavernServer(bid);
+          await switchBookFromShelf(pulled.bookId);
+          await refreshQuickBookSelect();
+          await renderShelfAndSnapshots();
+          notify('success', `已从酒馆服务端拉取《${pulled.bookTitle}》（${pulled.chapters.length} 章）`);
+        } catch (err) {
+          notify('error', `拉取失败：${err.message}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '拉取到本地';
+        }
+      });
+    });
+
+    cloudListEl.querySelectorAll('.ns-cloud-remove-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        removeCloudSyncEntry(btn.dataset.bid);
+        await renderShelfAndSnapshots();
+      });
+    });
+  }
 
   snapsListEl.querySelectorAll('.ns-snap-restore-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -2144,6 +2261,8 @@ function populateWritingSettingsFields() {
 
   const ctxSel = document.getElementById('ns-context-chars-select');
   if (ctxSel) ctxSel.value = String(settings.maxContextChars || 6000);
+  const wiBudgetSel = document.getElementById('ns-wi-budget-select');
+  if (wiBudgetSel) wiBudgetSel.value = String(settings.maxWorldInfoChars || 6000);
 
   setCb('ns-voice-enabled-cb', book.voiceProfile.enabled);
   const analysisTa = document.getElementById('ns-voice-analysis-textarea');
@@ -2503,6 +2622,8 @@ export async function renderIngestDrawer(presetScope = '') {
 
   const detailSel = document.getElementById('ns-ing-detail-select');
   if (detailSel) detailSel.value = getSettings().summaryDetailLevel || 'detailed';
+  const concSel = document.getElementById('ns-ing-concurrency-select');
+  if (concSel) concSel.value = String(Math.max(1, Math.min(3, Number(getSettings().ingestConcurrency) || 1)));
 
   await refreshIngestWorldBookSelect();
   renderIngestProgressUI();
@@ -2513,6 +2634,10 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
   if (runtimeState.ingest.running || runtimeState.isGenerating) return;
   const book = getCurrentBook();
   const opts = getIngestOptionsFromUI();
+  const concurrency = Math.max(
+    1,
+    Math.min(3, Number(document.getElementById('ns-ing-concurrency-select')?.value ?? getSettings().ingestConcurrency) || 1)
+  );
 
   const needPerChapter =
     opts.extractSummary || opts.extractOutline || opts.extractWorldInfo || opts.extractCharacters || opts.extractThreads;
@@ -2533,7 +2658,12 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
   st.completedCount = 0;
   st.currentChapterTitle = '';
   if (!retryFailedOnly) st.failedChapterIds = [];
-  st.logs = [{ type: 'info', text: `开始全书拆书任务：目标 ${targets.length} 章` }];
+  st.logs = [
+    {
+      type: 'info',
+      text: `开始全书拆书任务：目标 ${targets.length} 章${concurrency > 1 ? `（${concurrency} 路并发 · 按章序合盘）` : ''}`,
+    },
+  ];
 
   const route = describeTaskRoute(getSTContext(), getSettings(), 'ingest');
   setGeneratingUI(true, `[${route.badgeText}] 全书拆书中 (0/${targets.length})...`);
@@ -2546,26 +2676,13 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
 
   try {
     if (needPerChapter) {
-      for (let i = 0; i < targets.length; i++) {
-        if (st.paused || st.cancelRequested) break;
-        const ch = targets[i];
-        st.currentChapterTitle = ch.title;
-
-        // 仅提取摘要/细纲且不覆盖、且本章两项都齐全时直接跳过省额度
+      const executeSingleChapterIngest = async (ch) => {
         const onlySumOut = !opts.extractWorldInfo && !opts.extractCharacters && !opts.extractThreads;
         const sumSatisfied = !opts.extractSummary || Boolean(ch.summary?.trim());
         const outSatisfied = !opts.extractOutline || Boolean(ch.outline?.trim());
         if (onlySumOut && !opts.overwriteExisting && sumSatisfied && outSatisfied) {
-          skippedCount++;
-          st.completedCount++;
-          st.logs.push({ type: 'info', text: `↷ 跳过「${ch.title}」（已有摘要与细纲）` });
-          renderIngestProgressUI();
-          continue;
+          return { status: 'skipped', ch };
         }
-
-        setGeneratingUI(true, `[${route.badgeText}] 全书拆书 (${i + 1}/${targets.length})：${ch.title}...`);
-        renderIngestProgressUI();
-
         try {
           const req = buildChapterIngestRequest(book, ch, opts);
           let parsed = null;
@@ -2589,8 +2706,20 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
             }
           }
           if (attemptErr || !parsed) throw attemptErr || new Error('拆书返回为空');
+          return { status: 'ok', ch, parsed };
+        } catch (err) {
+          return { status: st.cancelRequested ? 'aborted' : 'error', ch, err };
+        }
+      };
 
-          const res = applyChapterIngestResult(book, ch, parsed, opts, uid);
+      const commitChapterOutcome = async (outcome) => {
+        const { ch } = outcome;
+        if (outcome.status === 'skipped') {
+          skippedCount++;
+          st.completedCount++;
+          st.logs.push({ type: 'info', text: `↷ 跳过「${ch.title}」（已有摘要与细纲）` });
+        } else if (outcome.status === 'ok') {
+          const res = applyChapterIngestResult(book, ch, outcome.parsed, opts, uid);
           await dbSaveBook(book);
           successCount++;
           st.completedCount++;
@@ -2601,23 +2730,93 @@ async function runBookIngestionLoop(retryFailedOnly = false) {
           if (res.threadsAdded || res.threadsUpdated) parts.push(`线索+${res.threadsAdded + res.threadsUpdated}`);
           if (res.worldAddedOrMerged) parts.push(`世界书+${res.worldAddedOrMerged}`);
           st.logs.push({ type: 'ok', text: `✓ ${ch.title}：${parts.join(' · ') || '已完成'}` });
-        } catch (err) {
-          if (st.cancelRequested) {
-            st.logs.push({ type: 'info', text: `■ 已按用户指令中止于「${ch.title}」` });
-            break;
-          }
+        } else if (outcome.status === 'aborted') {
+          st.logs.push({ type: 'info', text: `■ 已按用户指令中止于「${ch.title}」` });
+        } else {
           nextFailed.push(ch.id);
           st.completedCount++;
-          st.logs.push({ type: 'error', text: `✕ ${ch.title} 失败：${err?.message || '请求异常'}` });
+          st.logs.push({ type: 'error', text: `✕ ${ch.title} 失败：${outcome.err?.message || '请求异常'}` });
         }
-
-        // 拆书循环中仅刷新轻量计数器，避免每章重建 1000+ DOM 节点卡顿手机；停/完后在 finally 一次性渲染完整列表
         renderIngestProgressUI();
         updateIngestPoolHeaderOnly(book);
+      };
 
-        // 章节间温和节流 500ms，减少中转站 RPM 限流与 502 概率
-        if (i < targets.length - 1 && !st.paused && !st.cancelRequested) {
-          await new Promise((r) => setTimeout(r, 500));
+      if (concurrency <= 1) {
+        for (let i = 0; i < targets.length; i++) {
+          if (st.paused || st.cancelRequested) break;
+          const ch = targets[i];
+          st.currentChapterTitle = ch.title;
+          setGeneratingUI(true, `[${route.badgeText}] 全书拆书 (${i + 1}/${targets.length})：${ch.title}...`);
+          renderIngestProgressUI();
+
+          const outcome = await executeSingleChapterIngest(ch);
+          await commitChapterOutcome(outcome);
+          if (outcome.status === 'aborted') break;
+
+          // 章节间温和节流 500ms，减少中转站 RPM 限流与 502 概率
+          if (i < targets.length - 1 && !st.paused && !st.cancelRequested) {
+            await new Promise((r) => setTimeout(r, 500));
+          }
+        }
+      } else {
+        // 并发工作池 + 严格按章节顺序合盘写盘（防乱序覆盖与竞态写盘）
+        const pendingByIdx = new Map();
+        let nextDispatchIdx = 0;
+        let nextCommitIdx = 0;
+        let isCommitting = false;
+        let commitAgain = false;
+
+        const flushOrderedCommits = async () => {
+          if (isCommitting) {
+            commitAgain = true;
+            return;
+          }
+          isCommitting = true;
+          try {
+            do {
+              commitAgain = false;
+              while (pendingByIdx.has(nextCommitIdx)) {
+                const outcome = pendingByIdx.get(nextCommitIdx);
+                pendingByIdx.delete(nextCommitIdx);
+                nextCommitIdx++;
+                await commitChapterOutcome(outcome);
+              }
+            } while (commitAgain);
+          } finally {
+            isCommitting = false;
+          }
+        };
+
+        const workerCount = Math.min(concurrency, targets.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (!st.paused && !st.cancelRequested) {
+            const idx = nextDispatchIdx++;
+            if (idx >= targets.length) break;
+            const ch = targets[idx];
+            st.currentChapterTitle = ch.title;
+            setGeneratingUI(
+              true,
+              `[${route.badgeText}] 并发拆书 x${workerCount} (${st.completedCount}/${targets.length})：${ch.title}...`
+            );
+            renderIngestProgressUI();
+
+            const outcome = await executeSingleChapterIngest(ch);
+            pendingByIdx.set(idx, outcome);
+            await flushOrderedCommits();
+
+            if (!st.paused && !st.cancelRequested && nextDispatchIdx < targets.length) {
+              await new Promise((r) => setTimeout(r, 200));
+            }
+          }
+        });
+
+        await Promise.all(workers);
+        await flushOrderedCommits();
+        // 若中途暂停/中止导致部分非连续序号残留已完成结果，仍按序号补交落盘，不丢已完成章节
+        const leftoverKeys = [...pendingByIdx.keys()].sort((a, b) => a - b);
+        for (const k of leftoverKeys) {
+          await commitChapterOutcome(pendingByIdx.get(k));
+          pendingByIdx.delete(k);
         }
       }
     }
@@ -3108,6 +3307,10 @@ export function bindDrawerModalEvents() {
   });
   document.getElementById('ns-ing-detail-select')?.addEventListener('change', (e) => {
     getSettings().summaryDetailLevel = e.target.value;
+    saveSettings();
+  });
+  document.getElementById('ns-ing-concurrency-select')?.addEventListener('change', (e) => {
+    getSettings().ingestConcurrency = Math.max(1, Math.min(3, Number(e.target.value) || 1));
     saveSettings();
   });
   document.getElementById('ns-ing-wi-book-select')?.addEventListener('change', (e) => {
@@ -3694,6 +3897,28 @@ export function bindDrawerModalEvents() {
   document.getElementById('ns-context-chars-select')?.addEventListener('change', (e) => {
     getSettings().maxContextChars = Number(e.target.value) || 6000;
     saveSettings();
+  });
+  document.getElementById('ns-wi-budget-select')?.addEventListener('change', (e) => {
+    getSettings().maxWorldInfoChars = Math.max(1200, Number(e.target.value) || 6000);
+    saveSettings();
+  });
+  document.getElementById('ns-cloud-sync-push-cur-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const book = getCurrentBook();
+    if (!book) return;
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = '推送中...';
+    try {
+      const meta = await uploadBookToTavernServer(book);
+      notify('success', `《${meta.bookTitle}》已同步至酒馆服务端（${meta.chapterCount} 章 / ${formatWordCount(meta.totalWords)}）`);
+      await renderShelfAndSnapshots();
+    } catch (err) {
+      notify('error', `推送云端失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
   });
 
   document.getElementById('ns-voice-enabled-cb')?.addEventListener('change', (e) => {

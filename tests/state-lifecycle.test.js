@@ -14,8 +14,14 @@ import {
   popRedoSnapshot,
   createStandardWIEntry,
   saveWorldBookData,
+  savePendingReviewDraft,
+  loadPendingReviewDraft,
+  clearPendingReviewDraft,
+  uploadBookToTavernServer,
+  downloadBookFromTavernServer,
+  listCloudSyncedBooks,
 } from '../state.js';
-import { dbGetBook, dbDeleteBook, __resetDbForTest } from '../db.js';
+import { dbGetBook, dbSaveBook, dbDeleteBook, dbListSnapshots, __resetDbForTest } from '../db.js';
 import { countWords } from '../utils.js';
 
 test('O(1) 增量字数缓存与全量重算完全一致', () => {
@@ -133,6 +139,104 @@ test('批量写入世界书绝不调用带 DOM 副作用的 ctx.createWorldInfoE
     ]);
     assert.equal(ok, true);
     assert.equal(restEditCalls, 1, 'saveWorldInfo 挂起超时后应自动回退直连 /api/worldinfo/edit');
+  } finally {
+    globalThis.SillyTavern = origST;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('未采纳续写草稿本地防丢缓存：支持跨刷新恢复、按书隔离与采纳/放弃后清除', () => {
+  const store = new Map();
+  const origLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  try {
+    const saved = savePendingReviewDraft('book_alpha', {
+      active: true,
+      isStreaming: false,
+      mode: 'continue',
+      chapterId: 'ch_1',
+      candidates: [
+        { text: '第一版续写正文内容。', regexHits: 1, glossaryFixes: 0 },
+        { text: '第二版改意见重抽后的正文内容。', regexHits: 0, glossaryFixes: 2 },
+      ],
+      activeCandidateIdx: 1,
+    });
+    assert.equal(saved, true);
+
+    assert.equal(loadPendingReviewDraft('book_other'), null, '其他书籍不应误读本书草稿');
+    const restored = loadPendingReviewDraft('book_alpha');
+    assert.ok(restored);
+    assert.equal(restored.candidates.length, 2);
+    assert.equal(restored.activeCandidateIdx, 1);
+    assert.equal(restored.candidates[1].text, '第二版改意见重抽后的正文内容。');
+
+    clearPendingReviewDraft();
+    assert.equal(loadPendingReviewDraft('book_alpha'), null, '清除后应彻底清空缓存');
+  } finally {
+    globalThis.localStorage = origLS;
+  }
+});
+
+test('手机 ↔ 电脑酒馆服务端云同步：完整工程 UTF-8 Base64 上传、跨端索引登记与拉取覆盖前自动留快照', async () => {
+  __resetDbForTest();
+  const origST = globalThis.SillyTavern;
+  const origFetch = globalThis.fetch;
+  const serverFiles = new Map();
+  const extSettings = { novel_studio: { cloudSyncIndex: {} } };
+
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      extensionSettings: extSettings,
+      saveSettingsDebounced() {},
+      getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    }),
+  };
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/api/files/upload')) {
+      const body = JSON.parse(init.body);
+      const decoded = Buffer.from(body.data, 'base64').toString('utf8');
+      const path = `/user/files/${body.name}`;
+      serverFiles.set(path, decoded);
+      return { ok: true, status: 200, json: async () => ({ path }) };
+    }
+    const cleanPath = u.split('?')[0];
+    if (serverFiles.has(cleanPath)) {
+      return { ok: true, status: 200, text: async () => serverFiles.get(cleanPath) };
+    }
+    return { ok: false, status: 404, text: async () => '' };
+  };
+
+  try {
+    const book = createDefaultBook('跨端同步测试小说', '测试世界书');
+    book.chapters[0].content = '云端最新正文：风雪夜归人，推门见故友。';
+    book.chapters[0].summary = '主角风雪夜归，重逢故友。';
+    book.characterCards.push({ id: 'c1', name: '沈青舟', role: '主角', state: '刚抵客栈', relations: '' });
+
+    // 先在本地写一版旧正文以验证拉取覆盖前自动留保护快照
+    const olderLocal = createDefaultBook('跨端同步测试小说', '测试世界书');
+    olderLocal.bookId = book.bookId;
+    olderLocal.chapters[0].content = '本地旧版本正文。';
+    await dbSaveBook(olderLocal);
+
+    const meta = await uploadBookToTavernServer(book);
+    assert.equal(meta.bookId, book.bookId);
+    assert.match(meta.serverPath, /^\/user\/files\/novel_studio_sync_/);
+    assert.equal(listCloudSyncedBooks().length, 1);
+
+    const pulled = await downloadBookFromTavernServer(book.bookId);
+    assert.equal(pulled.chapters[0].content, '云端最新正文：风雪夜归人，推门见故友。');
+    assert.equal(pulled.chapters[0].summary, '主角风雪夜归，重逢故友。');
+    assert.equal(pulled.characterCards[0].name, '沈青舟');
+
+    const snaps = await dbListSnapshots(book.bookId);
+    assert.ok(snaps.some((s) => /云端拉取覆盖前/.test(s.reason)), '覆盖本地已有书籍前必须自动留存保护快照');
   } finally {
     globalThis.SillyTavern = origST;
     globalThis.fetch = origFetch;

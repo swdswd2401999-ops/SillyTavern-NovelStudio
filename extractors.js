@@ -913,18 +913,37 @@ export function parseChapterBeatsResult(rawOutput, uidFn = (p) => `${p}_${Date.n
 
 export function buildSilentStoryBibleUpdateRequest(book, chapter, detailLevel = 'detailed') {
   const detailPreset = getSummaryDetailPreset(detailLevel);
+  const rawContent = String(chapter.content || '').trim();
+  const textLower = `${chapter.title || ''}\n${rawContent}`.toLowerCase();
+
   const existingChars = (book.characterCards || [])
+    .filter((c) => c?.name?.trim())
+    .map((c, idx) => {
+      const nameLow = c.name.trim().toLowerCase();
+      const hit = textLower && textLower.includes(nameLow) ? 100 : 0;
+      const isMain = /主角|女主|男主/.test(c.role || '') ? 20 : 0;
+      return { item: c, score: hit + isMain, updated: Number(c.updatedAt) || 0, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.updated - a.updated || b.idx - a.idx)
     .slice(0, 20)
-    .map((c) => `- ${c.name}（${c.role || '角色'}）：现状=${c.state || '未知'}；关系=${c.relations || '未知'}`)
+    .map(({ item: c }) => `- ${c.name}（${c.role || '角色'}）：现状=${c.state || '未知'}；关系=${c.relations || '未知'}`)
     .join('\n');
 
   const activeThreads = (book.plotThreads || [])
-    .filter((t) => t.status === 'active' || t.status === 'progressed')
+    .filter((t) => t && (t.status === 'active' || t.status === 'progressed') && t.title?.trim())
+    .map((t, idx) => {
+      const tokens = String(t.title || '')
+        .split(/[^\u4e00-\u9fa5A-Za-z0-9·_-]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => s.length >= 2);
+      const hit = textLower && tokens.some((tok) => textLower.includes(tok)) ? 100 : 0;
+      return { item: t, score: hit, updated: Number(t.updatedAt) || 0, idx };
+    })
+    .sort((a, b) => b.score - a.score || b.updated - a.updated || b.idx - a.idx)
     .slice(0, 20)
-    .map((t) => `- ID: "${t.id}" | ${t.title}：${t.latestNote || '待推进'}`)
+    .map(({ item: t }) => `- ID: "${t.id}" | ${t.title}：${t.latestNote || '待推进'}`)
     .join('\n');
 
-  const rawContent = String(chapter.content || '').trim();
   const safeContent =
     rawContent.length > 20000
       ? `${rawContent.slice(0, 12000)}\n\n……[中间节选省略]……\n\n${rawContent.slice(-8000)}`
@@ -958,12 +977,33 @@ export function buildSilentStoryBibleUpdateRequest(book, chapter, detailLevel = 
   return { systemPrompt, prompt };
 }
 
+function coerceStoryBibleTextField(val, joiner = '\n') {
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          return String(item.summary || item.text || item.content || item.detail || item.scene || item.title || '').trim();
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join(joiner)
+      .trim();
+  }
+  if (val && typeof val === 'object') {
+    return String(val.summary || val.text || val.content || val.detail || '').trim();
+  }
+  return '';
+}
+
 export function parseSilentStoryBibleUpdateResult(rawOutput) {
   const parsed = parseRobustLLMJson(rawOutput, 'object');
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('故事圣经更新返回格式无效');
   }
-  const summary = String(parsed.summary || '').trim();
+  const summary = coerceStoryBibleTextField(parsed.summary, '\n');
   const characterUpdates = Array.isArray(parsed.characterUpdates)
     ? parsed.characterUpdates
         .filter((c) => c && typeof c === 'object' && String(c.name || '').trim())

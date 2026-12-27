@@ -67,6 +67,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   summaryDetailLevel: 'detailed',
   stripThinkTags: true,
   maxContextChars: 6000,
+  maxWorldInfoChars: 6000,
+  ingestConcurrency: 1,
+  cloudSyncIndex: {},
   targetContinueWords: 1000,
   studioMode: 'fullscreen',
   editorTheme: 'ink',
@@ -117,6 +120,7 @@ export const runtimeState = {
   showSynopsis: false,
   showOutline: false,
   zenMode: false,
+  editorReadMode: false,
   sidebarCollapsed: false,
   rightPanelOpen: true,
   rightPanelTab: 'beats',
@@ -166,6 +170,8 @@ export const runtimeState = {
     expanded: false,
     editMode: false,
     userToggledEditMode: false,
+    selectedParaIdx: -1,
+    refineOpen: false,
   },
   wiCandidates: [],
   wiExistingCount: 0,
@@ -1162,3 +1168,216 @@ export function formatNovelExport(book, options = {}) {
   }
   return lines.join('\n').trim() + '\n';
 }
+
+/* ---------------- 未采纳续写草稿防丢本地缓存（防手机切后台杀页） ---------------- */
+
+const PENDING_REVIEW_STORAGE_KEY = 'novel_studio_pending_review_v1';
+const PENDING_REVIEW_TTL_MS = 72 * 60 * 60 * 1000;
+const PENDING_REVIEW_MAX_BYTES = 450_000;
+
+export function savePendingReviewDraft(bookId, reviewState) {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return false;
+    if (!bookId || !reviewState?.active || reviewState.isStreaming) return false;
+    const validCands = (Array.isArray(reviewState.candidates) ? reviewState.candidates : [])
+      .filter((c) => c && String(c.text || '').trim().length > 0)
+      .map((c) => ({
+        text: String(c.text || ''),
+        thinkingActive: false,
+        thinkingChars: 0,
+        regexHits: Number(c.regexHits) || 0,
+        glossaryFixes: Number(c.glossaryFixes) || 0,
+        overlapStrippedChars: Number(c.overlapStrippedChars) || 0,
+      }));
+    if (!validCands.length) {
+      storage.removeItem(PENDING_REVIEW_STORAGE_KEY);
+      return false;
+    }
+    const payload = {
+      bookId: String(bookId),
+      mode: reviewState.mode || 'continue',
+      chapterId: reviewState.chapterId || null,
+      rangeStart: Number(reviewState.rangeStart) || 0,
+      rangeEnd: Number(reviewState.rangeEnd) || 0,
+      insertCursorPos: reviewState.insertCursorPos ?? null,
+      originalText: String(reviewState.originalText || ''),
+      lastInstruction: String(reviewState.lastInstruction || ''),
+      candidates: validCands,
+      activeCandidateIdx: Math.max(0, Math.min(Number(reviewState.activeCandidateIdx) || 0, validCands.length - 1)),
+      savedAt: Date.now(),
+    };
+    const json = JSON.stringify(payload);
+    if (json.length > PENDING_REVIEW_MAX_BYTES) return false;
+    storage.setItem(PENDING_REVIEW_STORAGE_KEY, json);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadPendingReviewDraft(bookId) {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return null;
+    const raw = storage.getItem(PENDING_REVIEW_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (Date.now() - (Number(parsed.savedAt) || 0) > PENDING_REVIEW_TTL_MS) {
+      storage.removeItem(PENDING_REVIEW_STORAGE_KEY);
+      return null;
+    }
+    if (bookId && parsed.bookId !== bookId) return null;
+    if (!Array.isArray(parsed.candidates) || !parsed.candidates.some((c) => String(c?.text || '').trim())) {
+      storage.removeItem(PENDING_REVIEW_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingReviewDraft() {
+  try {
+    globalThis.localStorage?.removeItem(PENDING_REVIEW_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/* ---------------- 手机 ↔ 电脑跨端云同步引擎（复用 SillyTavern 服务端文件存储） ---------------- */
+
+export function encodeUtf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
+  if (typeof globalThis.Buffer === 'function') {
+    return globalThis.Buffer.from(bytes).toString('base64');
+  }
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return globalThis.btoa(binary);
+}
+
+export function listCloudSyncedBooks() {
+  const settings = getSettings();
+  const idx = settings.cloudSyncIndex && typeof settings.cloudSyncIndex === 'object' ? settings.cloudSyncIndex : {};
+  return Object.values(idx)
+    .filter((m) => m && m.bookId && m.serverPath)
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+export function removeCloudSyncEntry(bookId) {
+  const settings = getSettings();
+  if (settings.cloudSyncIndex && typeof settings.cloudSyncIndex === 'object') {
+    delete settings.cloudSyncIndex[bookId];
+    saveSettings();
+  }
+}
+
+export async function uploadBookToTavernServer(book, options = {}) {
+  if (!book || !book.bookId) throw new Error('无效的书籍数据');
+  const ctx = getSTContext();
+  const headers = typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : { 'Content-Type': 'application/json' };
+  const normalized = normalizeBookStructure(book);
+  recomputeBookWordCache(normalized);
+
+  const safeId = String(normalized.bookId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+  const fileName = `novel_studio_sync_${safeId}.txt`;
+  const payloadJson = JSON.stringify(normalized);
+  const base64Data = encodeUtf8ToBase64(payloadJson);
+
+  const timeoutMs = Math.max(4000, Number(options.timeoutMs) || 20000);
+  const resp = await fetchJsonWithTimeout(
+    '/api/files/upload',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: fileName, data: base64Data }),
+    },
+    timeoutMs
+  );
+  if (!resp?.ok) {
+    throw new Error(`上传至酒馆服务端失败（HTTP ${resp?.status || '未知'}）`);
+  }
+  const res = typeof resp.json === 'function' ? await resp.json() : resp;
+
+  const serverPath = String(res?.path || res?.url || '').trim();
+  if (!serverPath) {
+    throw new Error('酒馆服务端未返回有效文件路径（请确认 SillyTavern 版本支持 /api/files/upload）');
+  }
+
+  const settings = getSettings();
+  if (!settings.cloudSyncIndex || typeof settings.cloudSyncIndex !== 'object') {
+    settings.cloudSyncIndex = {};
+  }
+  const meta = {
+    bookId: normalized.bookId,
+    bookTitle: normalized.bookTitle || '未命名小说',
+    chapterCount: normalized.chapters.length,
+    totalWords: getBookTotalWordsFast(normalized),
+    updatedAt: Date.now(),
+    serverPath,
+  };
+  settings.cloudSyncIndex[normalized.bookId] = meta;
+  saveSettings();
+  return meta;
+}
+
+export async function downloadBookFromTavernServer(bookIdOrMeta, options = {}) {
+  const settings = getSettings();
+  const meta =
+    typeof bookIdOrMeta === 'string'
+      ? settings.cloudSyncIndex?.[bookIdOrMeta]
+      : bookIdOrMeta;
+  if (!meta?.serverPath) {
+    throw new Error('未找到对应的酒馆服务端同步记录');
+  }
+
+  const ctx = getSTContext();
+  const headers = typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {};
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutMs = Math.max(4000, Number(options.timeoutMs) || 20000);
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  let rawText = '';
+  try {
+    const cacheBust = `${meta.serverPath}${meta.serverPath.includes('?') ? '&' : '?'}t=${Date.now()}`;
+    const resp = await fetch(cacheBust, {
+      method: 'GET',
+      headers,
+      signal: controller?.signal,
+    });
+    if (!resp.ok) {
+      throw new Error(`拉取云端书籍失败（HTTP ${resp.status}）`);
+    }
+    rawText = await resp.text();
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('云端同步文件解析失败，数据格式损坏');
+  }
+  if (!parsed || !Array.isArray(parsed.chapters)) {
+    throw new Error('云端同步文件不是有效的 Novel Studio 书籍工程');
+  }
+
+  const book = normalizeBookStructure(parsed);
+  recomputeBookWordCache(book);
+
+  // 若本地已有同名 bookId，覆盖前先留一张保护快照防误覆盖
+  const existingLocal = await dbGetBook(book.bookId);
+  if (existingLocal) {
+    await dbCreateSnapshot(existingLocal, '云端拉取覆盖前保护快照', settings.maxSnapshotsPerBook);
+  }
+  await dbSaveBook(book);
+  return book;
+}
+

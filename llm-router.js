@@ -26,8 +26,8 @@ export const TASK_META = Object.freeze({
   consistency: { label: '全书专名与称谓巡检', channel: 'utility' },
 });
 
-let activeAbortController = null;
-let activeMainStreamAborter = null;
+const activeAbortControllers = new Set();
+const activeMainStreamAborters = new Set();
 let lastProseRegexReport = { appliedCount: 0, hitCount: 0, hitNames: [] };
 let lastProseGlossaryReport = { fixedHits: 0, fixedTerms: [] };
 
@@ -103,23 +103,27 @@ export function unwrapCMResponse(res) {
 }
 
 export function canAbortActiveRequest() {
-  return Boolean(activeAbortController || activeMainStreamAborter);
+  return activeAbortControllers.size > 0 || activeMainStreamAborters.size > 0;
 }
 
 export function abortActiveRoutedRequest() {
   let aborted = false;
-  if (activeAbortController) {
-    activeAbortController.abort();
-    activeAbortController = null;
-    aborted = true;
-  }
-  if (activeMainStreamAborter) {
+  for (const ctrl of [...activeAbortControllers]) {
     try {
-      activeMainStreamAborter();
+      ctrl.abort();
     } catch {
       // ignore
     }
-    activeMainStreamAborter = null;
+    activeAbortControllers.delete(ctrl);
+    aborted = true;
+  }
+  for (const fn of [...activeMainStreamAborters]) {
+    try {
+      fn();
+    } catch {
+      // ignore
+    }
+    activeMainStreamAborters.delete(fn);
     aborted = true;
   }
   return aborted;
@@ -590,6 +594,7 @@ export async function executeRoutedLLMRequest({
           : baseUtilMax;
       const maxTokens = Number(maxTokensOverride) > 0 ? Number(maxTokensOverride) : defaultMax;
 
+      const localAbortController = new AbortController();
       const runCMAttempt = async (attemptMessages, attemptPrefill) => {
         if (wantStream) {
           try {
@@ -599,7 +604,7 @@ export async function executeRoutedLLMRequest({
               maxTokens,
               {
                 stream: true,
-                signal: activeAbortController.signal,
+                signal: localAbortController.signal,
                 extractData: true,
                 includePreset: settings?.cmIncludePreset !== false,
                 includeInstruct: false,
@@ -610,7 +615,7 @@ export async function executeRoutedLLMRequest({
               stripThink,
               rawPrefill: attemptPrefill,
               onStreamChunk,
-              signal: activeAbortController.signal,
+              signal: localAbortController.signal,
               idleTimeoutMs: streamIdleTimeoutMs,
             });
             if (consumed !== null) {
@@ -622,7 +627,7 @@ export async function executeRoutedLLMRequest({
             }
           } catch (streamErr) {
             if (
-              activeAbortController?.signal?.aborted ||
+              localAbortController.signal.aborted ||
               streamErr?.name === 'AbortError' ||
               streamErr?.name === 'StreamIdleTimeoutError' ||
               String(streamErr?.message || '').toLowerCase().includes('abort')
@@ -647,7 +652,7 @@ export async function executeRoutedLLMRequest({
           maxTokens,
           {
             stream: false,
-            signal: activeAbortController.signal,
+            signal: localAbortController.signal,
             extractData: true,
             includePreset: settings?.cmIncludePreset !== false,
             includeInstruct: false,
@@ -656,7 +661,7 @@ export async function executeRoutedLLMRequest({
         return finalizeOutput(unwrapCMResponse(rawRes));
       };
 
-      activeAbortController = new AbortController();
+      activeAbortControllers.add(localAbortController);
       onAbortableChange?.(true);
       try {
         return await runWithTransientRetry(
@@ -676,7 +681,7 @@ export async function executeRoutedLLMRequest({
               throw firstErr;
             }
           },
-          { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: activeAbortController.signal }
+          { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: localAbortController.signal }
         );
       } catch (err) {
         if (err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('abort')) {
@@ -684,8 +689,8 @@ export async function executeRoutedLLMRequest({
         }
         throw new Error(`配置档「${targetProfile.name}」请求失败：${err.message || err}`);
       } finally {
-        activeAbortController = null;
-        onAbortableChange?.(false);
+        activeAbortControllers.delete(localAbortController);
+        onAbortableChange?.(canAbortActiveRequest());
       }
     }
 
@@ -743,18 +748,19 @@ export async function executeRoutedLLMRequest({
       return await ccs.sendRequest(reqData, true, signal);
     };
 
+    const localAbortController = new AbortController();
     const runCcsAttempt = async (attemptMessages, attemptPrefill) => {
       if (wantStream) {
         try {
           const streamRes = await invokeCcs(
             buildCcsData(attemptMessages, true),
-            activeAbortController.signal
+            localAbortController.signal
           );
           const consumed = await consumeCMStreamResult(streamRes, {
             stripThink,
             rawPrefill: attemptPrefill,
             onStreamChunk,
-            signal: activeAbortController.signal,
+            signal: localAbortController.signal,
             idleTimeoutMs: streamIdleTimeoutMs,
           });
           if (consumed !== null) {
@@ -766,7 +772,7 @@ export async function executeRoutedLLMRequest({
           }
         } catch (ccsStreamErr) {
           if (
-            activeAbortController?.signal?.aborted ||
+            localAbortController.signal.aborted ||
             ccsStreamErr?.name === 'AbortError' ||
             String(ccsStreamErr?.message || '').toLowerCase().includes('abort')
           ) {
@@ -788,12 +794,12 @@ export async function executeRoutedLLMRequest({
 
       const ccsNonStreamRes = await invokeCcs(
         buildCcsData(attemptMessages, false),
-        activeAbortController.signal
+        localAbortController.signal
       );
       return finalizeOutput(unwrapCMResponse(ccsNonStreamRes));
     };
 
-    activeAbortController = new AbortController();
+    activeAbortControllers.add(localAbortController);
     onAbortableChange?.(true);
     try {
       return await runWithTransientRetry(
@@ -813,7 +819,7 @@ export async function executeRoutedLLMRequest({
             throw firstCcsErr;
           }
         },
-        { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: activeAbortController.signal }
+        { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: localAbortController.signal }
       );
     } catch (ccsErr) {
       if (
@@ -829,8 +835,8 @@ export async function executeRoutedLLMRequest({
       }
       console.warn('[NovelStudio] ChatCompletionService 调用异常，已无感回退 generateRaw:', ccsErr);
     } finally {
-      activeAbortController = null;
-      onAbortableChange?.(false);
+      activeAbortControllers.delete(localAbortController);
+      onAbortableChange?.(canAbortActiveRequest());
     }
   }
 
@@ -878,10 +884,11 @@ export async function executeRoutedLLMRequest({
       }
     };
 
-    activeMainStreamAborter = () => {
+    const rawAborter = () => {
       rawRetryController?.abort();
       if (typeof ctx.stopGeneration === 'function') ctx.stopGeneration();
     };
+    activeMainStreamAborters.add(rawAborter);
     onAbortableChange?.(true);
     try {
       rawOut = await runWithTransientRetry(
@@ -899,8 +906,8 @@ export async function executeRoutedLLMRequest({
         { maxRetries: 2, baseDelayMs: retryBaseDelayMs, signal: rawRetryController?.signal || null }
       );
     } finally {
-      activeMainStreamAborter = null;
-      onAbortableChange?.(false);
+      activeMainStreamAborters.delete(rawAborter);
+      onAbortableChange?.(canAbortActiveRequest());
     }
   } else if (typeof ctx.generateQuietPrompt === 'function') {
     rawOut = await ctx.generateQuietPrompt({

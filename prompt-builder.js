@@ -417,7 +417,8 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
   ].join('\n');
 
   const charContext = collectCharacterContext();
-  const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 3600, preloadedWI, book);
+  const wiBudget = Math.max(1200, Number(settings.maxWorldInfoChars) || 6000);
+  const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, wiBudget, preloadedWI, book);
   const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
   const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 10);
 
@@ -467,11 +468,13 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
 
   const activeBeats = Array.isArray(chapter.beats) ? chapter.beats.filter((b) => !b.done) : [];
   const wordRule = targetWords > 0 ? `约 ${targetWords} 字` : '';
+  const retryFeedback = String(options?.retryFeedback || '').trim();
 
   const castDirectiveLine = selectedCastNames.length
     ? `本段重点出场角色：${selectedCastNames.join('、')}（请自然调度其言行并紧扣各自当前状态）`
     : '';
   const toneDirectiveLine = selectedToneTags.length ? `本段场景基调与节奏：${selectedToneTags.join(' / ')}` : '';
+  const feedbackDirectiveLine = retryFeedback ? `本轮额外修正要求（请务必落实）：${retryFeedback}` : '';
 
   // v3.0 / v4.0：当用户酒馆预设接管时，指令层保持极简、零说教，完全把文笔与叙事主导权交给用户的酒馆预设
   let currentPlanAndTaskBlock = '';
@@ -485,6 +488,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     }
     if (castDirectiveLine) dirLines.push(castDirectiveLine);
     if (toneDirectiveLine) dirLines.push(toneDirectiveLine);
+    if (feedbackDirectiveLine) dirLines.push(feedbackDirectiveLine);
     dirLines.push(
       useAssistantStory
         ? `请直接紧接上文末尾继续写小说正文${wordRule ? `（${wordRule}）` : ''}，不要重复前文最后一句。`
@@ -498,6 +502,7 @@ export async function buildContinuationRequest(book, chapter, targetWords, maxCo
     else if (activeBeats.length > 0) planParts.push(`当前推进节拍：\n${activeBeats[0].text}`);
     if (castDirectiveLine) planParts.push(castDirectiveLine);
     if (toneDirectiveLine) planParts.push(toneDirectiveLine);
+    if (feedbackDirectiveLine) planParts.push(feedbackDirectiveLine);
     planParts.push(`</current_chapter_plan>`);
     const taskBlock = `<writing_task>\n请紧接前文自然推进续写小说正文${wordRule ? `（目标篇幅${wordRule}）` : ''}。不要重复前文最后一句，直接输出正文。\n</writing_task>`;
     currentPlanAndTaskBlock = `${planParts.join('\n')}\n\n${taskBlock}`;
@@ -607,7 +612,8 @@ export async function buildRewriteRequest(book, chapter, rangeStart, rangeEnd, i
   ].join('\n');
 
   const charContext = collectCharacterContext();
-  const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 2600, preloadedWI, book);
+  const wiBudgetRewrite = Math.max(2000, Math.round((Number(settings.maxWorldInfoChars) || 6000) * 0.75));
+  const { wiContext, wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, wiBudgetRewrite, preloadedWI, book);
   const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
   const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 8);
 
@@ -746,7 +752,8 @@ export async function buildInlineInsertRequest(book, chapter, cursorPos, instruc
 
   const scanSeed = [book.globalSynopsis, chapter.title, chapter.outline, beforeCursor.slice(-800), afterCursor.slice(0, 400), instruction].join('\n');
   const charContext = collectCharacterContext();
-  const { wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, 2000, preloadedWI, book);
+  const wiBudgetInsert = Math.max(1600, Math.round((Number(settings.maxWorldInfoChars) || 6000) * 0.6));
+  const { wiReport } = await collectWorldInfoWithDiagnostics(scanSeed, wiBudgetInsert, preloadedWI, book);
   const { glossaryPromptBlock } = collectGlossaryPromptBlock(book, scanSeed, settings.injectGlossary);
   const characterCardsBlock = collectCharacterCardsPromptBlock(book, scanSeed, 8);
 

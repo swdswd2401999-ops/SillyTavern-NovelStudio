@@ -73,3 +73,22 @@ test('手机端续写预览具备全屏文学阅读视图、衔接上文、智�
   assert.match(mobileBlock, /\.ns-review-footer[\s\S]*?safe-area-inset-bottom/, '手机端审阅底栏必须吸底并适配全面屏安全区');
   assert.doesNotMatch(mobileBlock, /max-height\s*:\s*28dvh/, '手机端续写预览绝不能再被锁死在 28dvh 的狭小缝隙中');
 });
+
+test('主稿纸阅读模式、上下章翻页、分段截断采纳、带意见重抽、并发拆书与跨端云同步入口完整接线', () => {
+  const indexSrc = fs.readFileSync(path.join(ROOT_DIR, 'index.js'), 'utf8');
+  const modalSrc = fs.readFileSync(path.join(ROOT_DIR, 'studio-modals.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT_DIR, 'style.css'), 'utf8');
+
+  assert.match(indexSrc, /id="ns-editor-reader"/, '必须提供主稿纸纯净阅读容器 #ns-editor-reader');
+  assert.match(indexSrc, /id="ns-toggle-read-mode-btn"/, '必须提供主稿纸阅读/编辑切换按钮');
+  assert.match(indexSrc, /id="ns-prev-chapter-btn"/, '必须提供上一章快捷按钮');
+  assert.match(indexSrc, /id="ns-next-chapter-btn"/, '必须提供下一章快捷按钮');
+  assert.match(indexSrc, /applyReviewParagraphCutoff/, '必须支持阅读预览轻点段落截断或仅采纳至该段');
+  assert.match(indexSrc, /id="ns-review-refine-bar"/, '必须提供审阅内带修正意见重抽输入条');
+  assert.match(indexSrc, /stillCurrentBook/, '后台静默更新故事圣经必须校验当前书 ID 防止切书串写');
+  assert.match(modalSrc, /id="ns-ing-concurrency-select"/, '拆书向导必须提供 1/2/3 路并发度选择器');
+  assert.match(modalSrc, /id="ns-wi-budget-select"/, '设置面板必须提供世界书字数预算选择器');
+  assert.match(modalSrc, /id="ns-cloud-sync-push-cur-btn"/, '书架抽屉必须提供酒馆服务端跨端同步推送按钮');
+  assert.match(css, /\.ns-editor-reader/, 'style.css 必须包含主稿纸阅读模式样式');
+  assert.match(css, /\.ns-review-para-bar/, 'style.css 必须包含分段截断操作条样式');
+});

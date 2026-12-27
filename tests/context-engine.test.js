@@ -7,6 +7,7 @@ import {
   evaluateWorldInfoEntriesWithOverrides,
   searchAcrossBook,
   computeInlineProseDiff,
+  stripLeadingContinuationOverlap,
 } from '../context-engine.js';
 
 test('流式思考链预览净化支持完整标签、Prefill 半开闭与 <content> 解包', () => {
@@ -137,4 +138,25 @@ test('全书全文检索返回精确字符偏移量', () => {
   assert.equal(res.totalHits, 2);
   assert.equal(res.results[0].matches[0].offset, 0);
   assert.equal(res.results[0].matches[1].offset, 10);
+});
+
+test('续写首句复读前文自动去重（stripLeadingContinuationOverlap）：精准剥离重复尾句且不误伤正常续写', () => {
+  const prev = '长街寂静无声，他缓缓推开斑驳的木门，冷风顺着门缝灌入屋内。';
+  // 1. 复读完整末句 + 换行后紧跟真正新正文
+  const echoed = '他缓缓推开斑驳的木门，冷风顺着门缝灌入屋内。\n\n漆黑的大堂里，只剩一盏油灯还在微微跳动。';
+  const r1 = stripLeadingContinuationOverlap(prev, echoed);
+  assert.ok(r1.strippedChars >= 18, `应检出复读字数，实际: ${r1.strippedChars}`);
+  assert.equal(r1.text, '漆黑的大堂里，只剩一盏油灯还在微微跳动。');
+
+  // 2. 正常无复读续写原样保留
+  const normal = '门轴发出刺耳的吱呀声，堂内瞬间安静下来。';
+  const r2 = stripLeadingContinuationOverlap(prev, normal);
+  assert.equal(r2.strippedChars, 0);
+  assert.equal(r2.text, normal);
+
+  // 3. 安全护栏：若剥离后剩余字数不足 6 字则不误剥空
+  const tiny = '冷风顺着门缝灌入屋内。嗯。';
+  const r3 = stripLeadingContinuationOverlap(prev, tiny);
+  assert.equal(r3.strippedChars, 0);
+  assert.equal(r3.text, tiny);
 });

@@ -34,7 +34,7 @@ import {
 
 import { describePresetBridgeStatus } from './preset-bridge.js';
 import { replaceVariantsSafely } from './consistency.js';
-import { searchAcrossBook, computeInlineProseDiff } from './context-engine.js';
+import { searchAcrossBook, computeInlineProseDiff, stripLeadingContinuationOverlap } from './context-engine.js';
 import {
   describeTaskRoute,
   getLastProseRegexReport,
@@ -69,6 +69,9 @@ import {
   pushUndoSnapshot,
   popUndoSnapshot,
   popRedoSnapshot,
+  savePendingReviewDraft,
+  loadPendingReviewDraft,
+  clearPendingReviewDraft,
 } from './state.js';
 
 import {
@@ -323,6 +326,9 @@ function buildStudioDOM() {
               <input id="ns-chapter-title-input" class="ns-chapter-title-clean" type="text" placeholder="输入章节标题..." />
             </div>
             <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
+              <button id="ns-prev-chapter-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="切换上一章">‹ 上章</button>
+              <button id="ns-next-chapter-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="切换下一章">下章 ›</button>
+              <button id="ns-toggle-read-mode-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button" title="切换纯净阅读模式（防手机滑读误弹键盘）">${iconSvg('eye', true)}<span>阅读</span></button>
               <button id="ns-open-inline-insert-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="在正文当前光标处补写过渡或细节描写">${iconSvg('insert', true)}<span>光标插写</span></button>
               <button id="ns-chapter-fork-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="从此章创建独立魔改分叉平行世界线">${iconSvg('gitBranch', true)}<span>魔改分叉</span></button>
               <button id="ns-full-rewrite-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="对整章正文执行改写润色">整章改写</button>
@@ -362,6 +368,7 @@ function buildStudioDOM() {
 
         <section class="ns-editor-scroll">
           <textarea id="ns-editor-textarea" placeholder="在此落笔写作……&#10;&#10;· 导入整本小说后可一键「全书拆书」提取每章摘要、细纲与全部世界书&#10;· 拖选任意段落，选区旁即刻浮出「就地改写气泡」&#10;· 点击底部「出场/基调」或「3走向」导演下一段剧情 · Ctrl+S 存快照"></textarea>
+          <div id="ns-editor-reader" class="ns-editor-reader ns-hidden"></div>
         </section>
 
         <!-- 划词就地悬浮改写气泡 -->
@@ -430,9 +437,15 @@ function buildStudioDOM() {
               </button>
             </div>
 
+            <div id="ns-review-refine-bar" class="ns-review-refine-bar ns-hidden">
+              <input id="ns-review-refine-input" class="ns-dock-input" type="text" placeholder="输入修正意见后重抽一版（如：对话更简短、氛围更压抑、暂不揭底牌…）" />
+              <button id="ns-review-refine-run-btn" class="ns-btn ns-btn-primary ns-btn-sm" type="button">带意见重抽</button>
+            </div>
+
             <div class="ns-review-footer">
               <button id="ns-review-discard-btn" class="ns-btn ns-btn-danger ns-btn-sm" type="button">放弃</button>
               <button id="ns-review-abort-btn" class="ns-btn ns-btn-danger ns-btn-sm ns-hidden" type="button">中止生成</button>
+              <button id="ns-review-refine-toggle-btn" class="ns-btn ns-btn-ghost ns-btn-sm" type="button" title="附带修正意见重新生成一版">改意见</button>
               <button id="ns-review-retry-btn" class="ns-btn ns-btn-subtle ns-btn-sm" type="button">再来一版</button>
               <button id="ns-review-accept-btn" class="ns-btn ns-btn-success ns-btn-sm" type="button">采纳写入</button>
             </div>
@@ -1350,6 +1363,7 @@ const lastSilentBibleWordMark = new Map();
 
 async function runStoryBibleUpdate(chapterId = null, manual = false) {
   const book = getCurrentBook();
+  const targetBookId = book.bookId;
   const chapter = chapterId ? book.chapters.find((c) => c.id === chapterId) : getActiveChapter(book);
   if (!chapter) return;
 
@@ -1380,19 +1394,25 @@ async function runStoryBibleUpdate(chapterId = null, manual = false) {
     const parsed = parseSilentStoryBibleUpdateResult(raw);
     const stats = applySilentStoryBibleUpdate(book, chapter, parsed, uid);
     lastSilentBibleWordMark.set(chapter.id, words);
-    saveCurrentBookDebounced();
 
-    if (chapter.id === getActiveChapter(book).id) {
-      const sumEl = document.getElementById('ns-chapter-summary');
-      if (sumEl) sumEl.value = chapter.summary || '';
-      renderStoryBiblePanel(book, chapter);
-    }
-    renderChapterList(book);
-
-    if (manual) {
-      notify('success', `故事圣经已更新：角色 ${stats.charactersUpdated} 张 · 新线索 ${stats.threadsAdded} 条`);
+    const stillCurrentBook = getCurrentBook()?.bookId === targetBookId;
+    if (stillCurrentBook) {
+      saveCurrentBookDebounced();
+      if (chapter.id === getActiveChapter(book).id) {
+        const sumEl = document.getElementById('ns-chapter-summary');
+        if (sumEl) sumEl.value = chapter.summary || '';
+        renderStoryBiblePanel(book, chapter);
+      }
+      renderChapterList(book);
+      if (manual) {
+        notify('success', `故事圣经已更新：角色 ${stats.charactersUpdated} 张 · 新线索 ${stats.threadsAdded} 条`);
+      } else {
+        showSilentBiblePill(`圣经已同步 (${stats.charactersUpdated}角色)`, 2800);
+      }
     } else {
-      showSilentBiblePill(`圣经已同步 (${stats.charactersUpdated}角色)`, 2800);
+      // 用户在后台提炼期间已切换至另一本书：直接静默落盘原书，绝不污染当前书的界面与目录
+      await dbSaveBook(book);
+      showSilentBiblePill('');
     }
   } catch (err) {
     if (manual) notify('error', `更新故事圣经失败：${err.message}`);
@@ -1452,7 +1472,15 @@ function handleReviewScrollCheck(el) {
   }
 }
 
-function buildReviewProseHtml(text, isStreaming, thinkingActive, thinkingChars) {
+function splitProseParagraphs(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function buildReviewProseHtml(text, isStreaming, thinkingActive, thinkingChars, selectedParaIdx = -1) {
   const raw = String(text || '');
   if (isStreaming && !raw.trim()) {
     const msg = thinkingActive
@@ -1463,18 +1491,115 @@ function buildReviewProseHtml(text, isStreaming, thinkingActive, thinkingChars) 
   if (!raw.trim()) {
     return '<div class="ns-review-empty-hint">暂无预览内容</div>';
   }
-  const paragraphs = raw
-    .replace(/\r\n/g, '\n')
-    .split(/\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const paragraphs = splitProseParagraphs(raw);
   if (!paragraphs.length) {
     return '<div class="ns-review-empty-hint">暂无预览内容</div>';
   }
   const caret = isStreaming ? '<span class="ns-stream-caret" aria-hidden="true"></span>' : '';
-  return paragraphs
-    .map((p, i) => `<p class="ns-review-para">${escapeHtml(p)}${i === paragraphs.length - 1 ? caret : ''}</p>`)
+  const canPickCutoff = !isStreaming && paragraphs.length >= 2;
+  const html = paragraphs
+    .map((p, i) => {
+      const isSelected = canPickCutoff && selectedParaIdx === i;
+      const isDimmed = canPickCutoff && selectedParaIdx >= 0 && i > selectedParaIdx;
+      const cls = [
+        'ns-review-para',
+        canPickCutoff ? 'ns-review-para-pickable' : '',
+        isSelected ? 'ns-para-selected' : '',
+        isDimmed ? 'ns-para-dimmed' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      let bar = '';
+      if (isSelected) {
+        const prefixText = paragraphs.slice(0, i + 1).join('\n\n');
+        const prefixWords = countWords(prefixText);
+        bar = `
+          <div class="ns-review-para-bar" data-para-bar="${i}">
+            <span class="ns-review-para-hint">前 ${i + 1}/${paragraphs.length} 段 · ${prefixWords} 字</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${i < paragraphs.length - 1 ? `<button type="button" class="ns-btn ns-btn-subtle ns-btn-xs ns-para-trim-btn" data-para-idx="${i}">删去后续段落</button>` : ''}
+              <button type="button" class="ns-btn ns-btn-success ns-btn-xs ns-para-accept-btn" data-para-idx="${i}">仅采纳至此段</button>
+            </div>
+          </div>
+        `;
+      }
+      return `<p class="${cls}" data-para-idx="${i}">${escapeHtml(p)}${i === paragraphs.length - 1 ? caret : ''}</p>${bar}`;
+    })
     .join('');
+
+  if (canPickCutoff && selectedParaIdx < 0) {
+    return `${html}<div class="ns-review-cutoff-tip">轻点任意段落可截断后续内容或仅采纳前半段</div>`;
+  }
+  return html;
+}
+
+function persistActiveReviewDraft() {
+  const rev = runtimeState.review;
+  const book = getCurrentBook();
+  if (!book?.bookId || !rev.active || rev.isStreaming) return;
+  savePendingReviewDraft(book.bookId, rev);
+}
+
+function restorePendingReviewDraftIfMatches(book = getCurrentBook()) {
+  if (!book?.bookId || runtimeState.review.active || runtimeState.isGenerating) return false;
+  const draft = loadPendingReviewDraft(book.bookId);
+  if (!draft) return false;
+  const targetCh = book.chapters.find((c) => c.id === draft.chapterId);
+  if (!targetCh) {
+    clearPendingReviewDraft();
+    return false;
+  }
+  if (runtimeState.activeChapterId !== targetCh.id) {
+    runtimeState.activeChapterId = targetCh.id;
+    book.activeChapterId = targetCh.id;
+  }
+  const rev = runtimeState.review;
+  rev.active = true;
+  rev.isStreaming = false;
+  rev.mode = draft.mode || 'continue';
+  rev.chapterId = targetCh.id;
+  rev.rangeStart = Number(draft.rangeStart) || 0;
+  rev.rangeEnd = Number(draft.rangeEnd) || 0;
+  rev.insertCursorPos = draft.insertCursorPos ?? null;
+  rev.originalText = String(draft.originalText || '');
+  rev.lastInstruction = String(draft.lastInstruction || '');
+  rev.candidates = draft.candidates;
+  rev.activeCandidateIdx = Math.max(0, Math.min(Number(draft.activeCandidateIdx) || 0, rev.candidates.length - 1));
+  rev.comparePrevCandidate = false;
+  rev.showInlineDiff = rev.mode === 'rewrite';
+  rev.expanded = isMobileViewport();
+  rev.editMode = !isMobileViewport();
+  rev.userToggledEditMode = false;
+  rev.selectedParaIdx = -1;
+  rev.refineOpen = false;
+  lastRenderedProseKey = '';
+  lastRenderedContextLeadKey = '';
+  renderReviewDrawerUI();
+  notify('info', `已自动恢复上次未采纳的续写草稿（${rev.candidates.length} 版）`);
+  return true;
+}
+
+async function applyReviewParagraphCutoff(paraIdx, acceptImmediately = false) {
+  const rev = runtimeState.review;
+  if (!rev.active || rev.isStreaming) return;
+  const cur = rev.candidates[rev.activeCandidateIdx];
+  if (!cur) return;
+  const paragraphs = splitProseParagraphs(cur.text);
+  if (paraIdx < 0 || paraIdx >= paragraphs.length) return;
+  const trimmed = paragraphs.slice(0, paraIdx + 1).join('\n\n');
+  cur.text = trimmed;
+  rev.generatedText = trimmed;
+  rev.selectedParaIdx = -1;
+  const ta = document.getElementById('ns-review-new-text');
+  if (ta) ta.value = trimmed;
+  lastRenderedProseKey = '';
+  if (acceptImmediately) {
+    await handleAcceptReview();
+    return;
+  }
+  persistActiveReviewDraft();
+  renderReviewDrawerUI();
+  notify('success', `已截断保留前 ${paraIdx + 1} 段（${countWords(trimmed)} 字）`);
 }
 
 function scheduleStreamReviewRender(autoScroll = false) {
@@ -1512,6 +1637,7 @@ function syncCurrentReviewTextareaToCandidate() {
   if (cur && ta) {
     cur.text = ta.value;
     rev.generatedText = cur.text;
+    persistActiveReviewDraft();
   }
 }
 
@@ -1535,6 +1661,8 @@ function renderReviewDrawerUI() {
   const newTextEl = document.getElementById('ns-review-new-text');
   const editToggleBtn = document.getElementById('ns-review-edit-toggle-btn');
   const expandBtn = document.getElementById('ns-review-expand-btn');
+  const refineBar = document.getElementById('ns-review-refine-bar');
+  const refineToggleBtn = document.getElementById('ns-review-refine-toggle-btn');
   const acceptBtn = document.getElementById('ns-review-accept-btn');
   const retryBtn = document.getElementById('ns-review-retry-btn');
   const abortBtn = document.getElementById('ns-review-abort-btn');
@@ -1545,6 +1673,7 @@ function renderReviewDrawerUI() {
     drawer.classList.add('ns-hidden');
     drawer.classList.remove('ns-review-expanded', 'ns-review-reading-mode');
     stageEl?.classList.remove('ns-review-open');
+    refineBar?.classList.add('ns-hidden');
     updateReviewJumpBottomUI();
     return;
   }
@@ -1555,7 +1684,7 @@ function renderReviewDrawerUI() {
   const totalCands = rev.candidates.length;
   const idx = Math.max(0, Math.min(rev.activeCandidateIdx, Math.max(0, totalCands - 1)));
   rev.activeCandidateIdx = idx;
-  const activeCand = rev.candidates[idx] || { text: '', regexHits: 0, glossaryFixes: 0 };
+  const activeCand = rev.candidates[idx] || { text: '', regexHits: 0, glossaryFixes: 0, overlapStrippedChars: 0 };
   rev.generatedText = activeCand.text;
 
   // 流式阶段统一使用纯净文学阅读视图；完成后移动端默认保持阅读视图（防点触弹键盘），桌面端可一键切换
@@ -1577,6 +1706,14 @@ function renderReviewDrawerUI() {
       ? `${iconSvg('minimize', true)}<span>${isMobileViewport() ? '半屏' : '还原'}</span>`
       : `${iconSvg('maximize', true)}<span>全屏</span>`;
     expandBtn.classList.toggle('ns-active', Boolean(rev.expanded));
+  }
+
+  if (refineToggleBtn) {
+    refineToggleBtn.classList.toggle('ns-hidden', Boolean(rev.isStreaming));
+    refineToggleBtn.classList.toggle('ns-active', Boolean(rev.refineOpen));
+  }
+  if (refineBar) {
+    refineBar.classList.toggle('ns-hidden', Boolean(rev.isStreaming) || !rev.refineOpen);
   }
 
   if (candBar) {
@@ -1613,6 +1750,7 @@ function renderReviewDrawerUI() {
   const rxParts = [];
   if (activeCand.regexHits > 0) rxParts.push(`正则${activeCand.regexHits}`);
   if (activeCand.glossaryFixes > 0) rxParts.push(`词表${activeCand.glossaryFixes}`);
+  if (activeCand.overlapStrippedChars > 0) rxParts.push(`去复读${activeCand.overlapStrippedChars}字`);
   const suffix = rxParts.length ? ` · ${rxParts.join('/')}` : '';
   const wordCount = countWords(activeCand.text);
 
@@ -1720,14 +1858,15 @@ function renderReviewDrawerUI() {
   if (proseViewEl) {
     proseViewEl.classList.toggle('ns-hidden', useEditTextarea);
     if (!useEditTextarea) {
-      const proseKey = `${rev.isStreaming ? 1 : 0}|${activeCand.thinkingActive ? 1 : 0}|${activeCand.thinkingChars || 0}|${activeCand.text || ''}`;
+      const proseKey = `${rev.isStreaming ? 1 : 0}|${activeCand.thinkingActive ? 1 : 0}|${activeCand.thinkingChars || 0}|${rev.selectedParaIdx}|${activeCand.text || ''}`;
       if (proseKey !== lastRenderedProseKey) {
         lastRenderedProseKey = proseKey;
         proseViewEl.innerHTML = buildReviewProseHtml(
           activeCand.text,
           rev.isStreaming,
           activeCand.thinkingActive,
-          activeCand.thinkingChars
+          activeCand.thinkingChars,
+          rev.selectedParaIdx
         );
       }
     }
@@ -1769,12 +1908,14 @@ function beginReviewSession({ mode, chapterId, rangeStart = 0, rangeEnd = 0, ins
   rev.insertCursorPos = insertCursorPos;
   rev.originalText = originalText;
   rev.lastInstruction = lastInstruction;
+  rev.selectedParaIdx = -1;
+  rev.refineOpen = false;
 
   streamUserScrolledUp = false;
   lastRenderedProseKey = '';
   lastRenderedContextLeadKey = '';
 
-  const slot = { text: '', thinkingActive: false, thinkingChars: 0, regexHits: 0, glossaryFixes: 0 };
+  const slot = { text: '', thinkingActive: false, thinkingChars: 0, regexHits: 0, glossaryFixes: 0, overlapStrippedChars: 0 };
   rev.candidates.push(slot);
   rev.activeCandidateIdx = rev.candidates.length - 1;
   renderReviewDrawerUI();
@@ -1784,6 +1925,7 @@ function beginReviewSession({ mode, chapterId, rangeStart = 0, rangeEnd = 0, ins
 
 function closeReviewDrawer() {
   cancelPendingStreamRender();
+  clearPendingReviewDraft();
   const rev = runtimeState.review;
   rev.active = false;
   rev.isStreaming = false;
@@ -1794,6 +1936,8 @@ function closeReviewDrawer() {
   rev.expanded = false;
   rev.editMode = false;
   rev.userToggledEditMode = false;
+  rev.selectedParaIdx = -1;
+  rev.refineOpen = false;
   streamUserScrolledUp = false;
   lastRenderedProseKey = '';
   lastRenderedContextLeadKey = '';
@@ -1827,18 +1971,30 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
       else {
         runtimeState.review.candidates.pop();
         runtimeState.review.activeCandidateIdx = Math.max(0, runtimeState.review.candidates.length - 1);
+        persistActiveReviewDraft();
         renderReviewDrawerUI();
       }
       return notify('warning', '模型返回内容为空');
     }
-    slot.text = output;
+    let finalOutput = output;
+    let overlapStrippedChars = 0;
+    if (taskType === 'continue') {
+      const book = getCurrentBook();
+      const ch = book.chapters.find((c) => c.id === sessionOpts.chapterId) || getActiveChapter(book);
+      const dedup = stripLeadingContinuationOverlap(ch?.content || '', output);
+      finalOutput = dedup.text;
+      overlapStrippedChars = dedup.strippedChars;
+    }
+    slot.text = finalOutput;
     slot.thinkingActive = false;
     slot.regexHits = getLastProseRegexReport()?.hitCount || 0;
     slot.glossaryFixes = getLastProseGlossaryReport()?.fixedHits || 0;
+    slot.overlapStrippedChars = overlapStrippedChars;
     // 桌面端生成完毕自动切回可直接编辑模式；手机端保持纯净阅读模式，避免点按滑动误弹软键盘
     if (!isMobileViewport() && !runtimeState.review.userToggledEditMode) {
       runtimeState.review.editMode = true;
     }
+    persistActiveReviewDraft();
     renderReviewDrawerUI();
   } catch (err) {
     cancelPendingStreamRender();
@@ -1849,6 +2005,7 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
       if (!isMobileViewport() && !runtimeState.review.userToggledEditMode) {
         runtimeState.review.editMode = true;
       }
+      persistActiveReviewDraft();
       renderReviewDrawerUI();
       notify('info', `${err.message || '请求中断'}（已保留流式草稿 ${countWords(slot.text)} 字）`);
     } else {
@@ -1856,6 +2013,7 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
       if (!runtimeState.review.candidates.length) closeReviewDrawer();
       else {
         runtimeState.review.activeCandidateIdx = runtimeState.review.candidates.length - 1;
+        persistActiveReviewDraft();
         renderReviewDrawerUI();
       }
       notify('error', err.message || '请求失败');
@@ -1867,7 +2025,7 @@ async function runStreamingProseTask(taskType, reqBuilder, sessionOpts) {
   }
 }
 
-async function handleRunContinuation(appendCandidate = false) {
+async function handleRunContinuation(appendCandidate = false, retryFeedback = '') {
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
   const settings = getSettings();
@@ -1875,8 +2033,8 @@ async function handleRunContinuation(appendCandidate = false) {
   const maxCtx = Number(settings.maxContextChars) || 6000;
   await runStreamingProseTask(
     'continue',
-    () => buildContinuationRequest(book, chapter, targetWords, maxCtx),
-    { mode: 'continue', chapterId: chapter.id, rangeStart: chapter.content.length, rangeEnd: chapter.content.length, appendCandidate }
+    () => buildContinuationRequest(book, chapter, targetWords, maxCtx, { retryFeedback }),
+    { mode: 'continue', chapterId: chapter.id, rangeStart: chapter.content.length, rangeEnd: chapter.content.length, lastInstruction: retryFeedback, appendCandidate }
   );
 }
 
@@ -1904,7 +2062,7 @@ async function handleRunRewrite(overrideInstruction = null, appendCandidate = fa
   );
 }
 
-async function handleRunInlineInsert(appendCandidate = false) {
+async function handleRunInlineInsert(appendCandidate = false, overrideInstruction = null) {
   const book = getCurrentBook();
   const chapter = getActiveChapter(book);
   const editor = document.getElementById('ns-editor-textarea');
@@ -1912,7 +2070,7 @@ async function handleRunInlineInsert(appendCandidate = false) {
     appendCandidate && runtimeState.review.mode === 'insert' && runtimeState.review.insertCursorPos !== null
       ? runtimeState.review.insertCursorPos
       : editor?.selectionStart ?? chapter.content.length;
-  const instr = (document.getElementById('ns-inline-insert-input')?.value || '').trim();
+  const instr = (overrideInstruction ?? document.getElementById('ns-inline-insert-input')?.value ?? '').trim();
   const targetWords = Number(document.getElementById('ns-inline-insert-words')?.value || 350);
 
   document.getElementById('ns-inline-insert-bar')?.classList.add('ns-hidden');
@@ -1930,7 +2088,7 @@ async function handleAcceptReview() {
   const chapter = book.chapters.find((c) => c.id === runtimeState.review.chapterId);
   if (!chapter) return;
 
-  const newText = (document.getElementById('ns-review-new-text')?.value ?? '').trim();
+  let newText = (document.getElementById('ns-review-new-text')?.value ?? '').trim();
   if (!newText) return notify('warning', '采纳内容不能为空');
 
   pushUndoSnapshot(chapter);
@@ -1938,6 +2096,8 @@ async function handleAcceptReview() {
 
   if (mode === 'continue') {
     const base = chapter.content.trimEnd();
+    const dedup = stripLeadingContinuationOverlap(base, newText);
+    newText = dedup.text.trim();
     chapter.content = base ? `${base}\n\n${newText}` : newText;
     chapter.nextBeat = '';
     if (runtimeState.activeBeatId && Array.isArray(chapter.beats)) {
@@ -1964,6 +2124,8 @@ async function handleAcceptReview() {
   if (mode === 'continue') {
     const ed = document.getElementById('ns-editor-textarea');
     if (ed) ed.scrollTop = ed.scrollHeight;
+    const reader = document.getElementById('ns-editor-reader');
+    if (reader && runtimeState.editorReadMode) reader.scrollTop = reader.scrollHeight;
   }
   notify('success', '已写入正文（可点击顶栏撤销回退）');
 
@@ -2161,6 +2323,72 @@ function setGeneratingUI(busy, statusMsg = '') {
   updateUndoButtonUI();
 }
 
+function renderEditorReaderView(book = getCurrentBook(), ch = getActiveChapter(book)) {
+  const readerEl = document.getElementById('ns-editor-reader');
+  const taEl = document.getElementById('ns-editor-textarea');
+  const toggleBtn = document.getElementById('ns-toggle-read-mode-btn');
+  const prevBtn = document.getElementById('ns-prev-chapter-btn');
+  const nextBtn = document.getElementById('ns-next-chapter-btn');
+
+  const chIdx = book.chapters.findIndex((c) => c.id === ch.id);
+  const hasPrev = chIdx > 0;
+  const hasNext = chIdx >= 0 && chIdx < book.chapters.length - 1;
+  if (prevBtn) prevBtn.disabled = !hasPrev;
+  if (nextBtn) nextBtn.disabled = !hasNext;
+
+  const isRead = Boolean(runtimeState.editorReadMode);
+  if (toggleBtn) {
+    toggleBtn.innerHTML = isRead
+      ? `${iconSvg('edit', true)}<span>编辑</span>`
+      : `${iconSvg('eye', true)}<span>阅读</span>`;
+    toggleBtn.classList.toggle('ns-active', isRead);
+  }
+  taEl?.classList.toggle('ns-hidden', isRead);
+  readerEl?.classList.toggle('ns-hidden', !isRead);
+  if (!isRead || !readerEl) return;
+
+  const paragraphs = splitProseParagraphs(ch.content || '');
+  const bodyHtml = paragraphs.length
+    ? paragraphs.map((p) => `<p class="ns-reader-para">${escapeHtml(p)}</p>`).join('')
+    : '<div class="ns-review-empty-hint">本章尚无正文内容，可点击「切换编辑」手写或直接在下方点「续写正文」。</div>';
+
+  readerEl.innerHTML = `
+    <article class="ns-reader-article">
+      <div class="ns-reader-meta">${escapeHtml(ch.title || '未命名章节')} · ${getChapterWordsFast(ch).toLocaleString('zh-CN')} 字（第 ${chIdx + 1} / ${book.chapters.length} 章）</div>
+      <div class="ns-reader-body">${bodyHtml}</div>
+      <div class="ns-reader-nav-footer">
+        <button type="button" class="ns-btn ns-btn-subtle ns-btn-sm ns-reader-prev-btn" ${hasPrev ? '' : 'disabled'}>‹ 上一章</button>
+        <button type="button" class="ns-btn ns-btn-ghost ns-btn-sm ns-reader-edit-btn">${iconSvg('edit', true)}<span>切换编辑</span></button>
+        ${
+          hasNext
+            ? '<button type="button" class="ns-btn ns-btn-subtle ns-btn-sm ns-reader-next-btn">下一章 ›</button>'
+            : '<button type="button" class="ns-btn ns-btn-primary ns-btn-sm ns-reader-add-next-btn">+ 新建下一章</button>'
+        }
+      </div>
+    </article>
+  `;
+}
+
+function setEditorReadMode(enabled) {
+  runtimeState.editorReadMode = Boolean(enabled);
+  if (runtimeState.editorReadMode) {
+    hideFloatRewriteBar();
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+  }
+  renderEditorReaderView();
+}
+
+function stepActiveChapter(delta) {
+  const book = getCurrentBook();
+  const cur = getActiveChapter(book);
+  const idx = book.chapters.findIndex((c) => c.id === cur.id);
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= book.chapters.length) return;
+  switchActiveChapter(book.chapters[nextIdx].id);
+}
+
 function renderActiveChapterFields(book = getCurrentBook()) {
   const ch = getActiveChapter(book);
   const setVal = (id, v) => {
@@ -2182,6 +2410,7 @@ function renderActiveChapterFields(book = getCurrentBook()) {
       .join('');
   }
   updateWordStatsUI(book, ch);
+  renderEditorReaderView(book, ch);
   renderBeatsList(book, ch);
   renderStoryBiblePanel(book, ch);
   renderSceneDirectorChips(book);
@@ -2200,6 +2429,7 @@ async function renderStudioAll() {
   await refreshQuickBookSelect();
   renderChapterList(book);
   renderActiveChapterFields(book);
+  restorePendingReviewDraftIfMatches(book);
 }
 
 function switchActiveChapter(chapterId) {
@@ -2218,7 +2448,7 @@ function switchActiveChapter(chapterId) {
   runtimeState.activeBeatId = '';
   runtimeState.selection = { chapterId: null, start: 0, end: 0, text: '' };
   hideFloatRewriteBar();
-  closeReviewDrawer();
+  if (runtimeState.review.active) closeReviewDrawer();
   saveCurrentBookDebounced();
 
   const targetVol = book.volumes.find((v) => v.id === targetCh.volumeId);
@@ -2235,6 +2465,10 @@ function switchActiveChapter(chapterId) {
     } else renderChapterList(book);
   }
   renderActiveChapterFields(book);
+  const ed = document.getElementById('ns-editor-textarea');
+  if (ed) ed.scrollTop = 0;
+  const reader = document.getElementById('ns-editor-reader');
+  if (reader) reader.scrollTop = 0;
   if (isMobileViewport()) closeMobileDrawers();
 }
 
@@ -2783,12 +3017,61 @@ function bindStudioEvents() {
   document.getElementById('ns-continue-btn')?.addEventListener('click', () => handleRunContinuation(false));
 
   // 审阅抽屉按钮与滚动状态监听
+  // 主稿纸阅读模式与上下章快捷翻页
+  document.getElementById('ns-prev-chapter-btn')?.addEventListener('click', () => stepActiveChapter(-1));
+  document.getElementById('ns-next-chapter-btn')?.addEventListener('click', () => stepActiveChapter(1));
+  document.getElementById('ns-toggle-read-mode-btn')?.addEventListener('click', () => setEditorReadMode(!runtimeState.editorReadMode));
+  document.getElementById('ns-editor-reader')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('button');
+    if (!btn) return;
+    if (btn.classList.contains('ns-reader-prev-btn')) return stepActiveChapter(-1);
+    if (btn.classList.contains('ns-reader-next-btn')) return stepActiveChapter(1);
+    if (btn.classList.contains('ns-reader-edit-btn')) {
+      setEditorReadMode(false);
+      document.getElementById('ns-editor-textarea')?.focus();
+      return;
+    }
+    if (btn.classList.contains('ns-reader-add-next-btn')) {
+      const book = getCurrentBook();
+      const active = getActiveChapter(book);
+      const nextCh = createEmptyChapter(book.chapters.length + 1, {}, active.volumeId);
+      book.chapters.push(nextCh);
+      reorderBookChaptersByVolumes(book);
+      recomputeBookWordCache(book);
+      switchActiveChapter(nextCh.id);
+      notify('success', `已新建「${nextCh.title}」`);
+    }
+  });
+
+  // 审阅抽屉按钮、分段截断与带意见重抽监听
   let diffDebounce = null;
   document.getElementById('ns-review-body-scroll')?.addEventListener('scroll', (e) => {
     handleReviewScrollCheck(e.currentTarget);
   });
   document.getElementById('ns-review-new-text')?.addEventListener('scroll', (e) => {
     handleReviewScrollCheck(e.currentTarget);
+  });
+  document.getElementById('ns-review-prose-view')?.addEventListener('click', (e) => {
+    const rev = runtimeState.review;
+    if (!rev.active || rev.isStreaming || rev.editMode) return;
+    const trimBtn = e.target?.closest?.('.ns-para-trim-btn');
+    if (trimBtn) {
+      e.stopPropagation();
+      applyReviewParagraphCutoff(Number(trimBtn.dataset.paraIdx), false);
+      return;
+    }
+    const acceptParaBtn = e.target?.closest?.('.ns-para-accept-btn');
+    if (acceptParaBtn) {
+      e.stopPropagation();
+      applyReviewParagraphCutoff(Number(acceptParaBtn.dataset.paraIdx), true);
+      return;
+    }
+    const paraEl = e.target?.closest?.('p.ns-review-para-pickable');
+    if (!paraEl) return;
+    const pIdx = Number(paraEl.dataset.paraIdx);
+    if (!Number.isFinite(pIdx)) return;
+    rev.selectedParaIdx = rev.selectedParaIdx === pIdx ? -1 : pIdx;
+    renderReviewDrawerUI();
   });
   document.getElementById('ns-review-scroll-bottom-btn')?.addEventListener('click', () => {
     streamUserScrolledUp = false;
@@ -2801,6 +3084,7 @@ function bindStudioEvents() {
     if (rev.editMode) syncCurrentReviewTextareaToCandidate();
     rev.editMode = !rev.editMode;
     rev.userToggledEditMode = true;
+    rev.selectedParaIdx = -1;
     renderReviewDrawerUI();
     if (rev.editMode) {
       const ta = document.getElementById('ns-review-new-text');
@@ -2816,6 +3100,44 @@ function bindStudioEvents() {
     if (rev.editMode) syncCurrentReviewTextareaToCandidate();
     rev.expanded = !rev.expanded;
     renderReviewDrawerUI();
+  });
+  document.getElementById('ns-review-refine-toggle-btn')?.addEventListener('click', () => {
+    const rev = runtimeState.review;
+    if (!rev.active || rev.isStreaming) return;
+    rev.refineOpen = !rev.refineOpen;
+    renderReviewDrawerUI();
+    if (rev.refineOpen) {
+      const inp = document.getElementById('ns-review-refine-input');
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+    }
+  });
+  const triggerRefineReroll = () => {
+    const rev = runtimeState.review;
+    if (!rev.active || rev.isStreaming) return;
+    const inp = document.getElementById('ns-review-refine-input');
+    const feedback = (inp?.value || '').trim();
+    if (inp) inp.value = '';
+    rev.refineOpen = false;
+    const m = rev.mode;
+    if (m === 'continue') {
+      handleRunContinuation(true, feedback);
+    } else if (m === 'insert') {
+      const merged = [rev.lastInstruction, feedback].filter(Boolean).join('；额外修正：');
+      handleRunInlineInsert(true, merged);
+    } else {
+      const merged = [rev.lastInstruction, feedback].filter(Boolean).join('；额外修正：');
+      handleRunRewrite(merged, true);
+    }
+  };
+  document.getElementById('ns-review-refine-run-btn')?.addEventListener('click', triggerRefineReroll);
+  document.getElementById('ns-review-refine-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      triggerRefineReroll();
+    }
   });
   document.getElementById('ns-review-new-text')?.addEventListener('input', () => {
     syncCurrentReviewTextareaToCandidate();
@@ -2833,12 +3155,16 @@ function bindStudioEvents() {
     if (runtimeState.review.isStreaming || runtimeState.review.activeCandidateIdx <= 0) return;
     syncCurrentReviewTextareaToCandidate();
     runtimeState.review.activeCandidateIdx--;
+    runtimeState.review.selectedParaIdx = -1;
+    persistActiveReviewDraft();
     renderReviewDrawerUI();
   });
   document.getElementById('ns-review-next-cand-btn')?.addEventListener('click', () => {
     if (runtimeState.review.isStreaming || runtimeState.review.activeCandidateIdx >= runtimeState.review.candidates.length - 1) return;
     syncCurrentReviewTextareaToCandidate();
     runtimeState.review.activeCandidateIdx++;
+    runtimeState.review.selectedParaIdx = -1;
+    persistActiveReviewDraft();
     renderReviewDrawerUI();
   });
   document.getElementById('ns-review-compare-cand-btn')?.addEventListener('click', () => {
@@ -2851,6 +3177,8 @@ function bindStudioEvents() {
     if (rev.isStreaming || rev.candidates.length <= 1) return;
     rev.candidates.splice(rev.activeCandidateIdx, 1);
     rev.activeCandidateIdx = Math.max(0, Math.min(rev.activeCandidateIdx, rev.candidates.length - 1));
+    rev.selectedParaIdx = -1;
+    persistActiveReviewDraft();
     renderReviewDrawerUI();
   });
   document.getElementById('ns-review-abort-btn')?.addEventListener('click', () => {
@@ -2862,8 +3190,8 @@ function bindStudioEvents() {
   document.getElementById('ns-review-discard-btn')?.addEventListener('click', closeReviewDrawer);
   document.getElementById('ns-review-retry-btn')?.addEventListener('click', () => {
     const m = runtimeState.review.mode;
-    if (m === 'continue') handleRunContinuation(true);
-    else if (m === 'insert') handleRunInlineInsert(true);
+    if (m === 'continue') handleRunContinuation(true, runtimeState.review.lastInstruction || '');
+    else if (m === 'insert') handleRunInlineInsert(true, runtimeState.review.lastInstruction || '');
     else handleRunRewrite(runtimeState.review.lastInstruction, true);
   });
 

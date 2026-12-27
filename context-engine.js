@@ -119,6 +119,69 @@ export function formatStreamingPreview(rawAccumulated, stripThink = true, rawPre
   };
 }
 
+/**
+ * 续写「首句复读前文」自动去重器：
+ * 检测 AI 续写开头是否原样复读了前文末尾的完整句子或连续尾缀（>= 6 个有效字符），
+ * 命中后自动平滑剥离复读前缀（绝不误删短句或把整段剥空）。
+ */
+export function stripLeadingContinuationOverlap(precedingText, continuationText) {
+  const prev = String(precedingText ?? '').trimEnd();
+  const nextRaw = String(continuationText ?? '');
+  const next = nextRaw.trimStart();
+  if (!prev || !next) {
+    return { text: nextRaw, strippedChars: 0, strippedPrefix: '' };
+  }
+
+  const maxWindow = Math.min(prev.length, next.length, 260);
+  const tail = prev.slice(-maxWindow);
+
+  // 1. 精准尾首直接重叠（例如原文末尾整段/整句与续写开头完全一致）
+  let matchedLen = 0;
+  for (let len = maxWindow; len >= 6; len--) {
+    const suffix = tail.slice(tail.length - len);
+    if (next.startsWith(suffix)) {
+      const cleanSuffix = suffix.replace(/\s+/g, '');
+      if (cleanSuffix.length >= 6) {
+        matchedLen = len;
+        break;
+      }
+    }
+  }
+
+  // 2. 容忍空白/换行差异的末句复读检测（例如前文末句无换行，续写复读末句后加了换行）
+  if (!matchedLen) {
+    const lastBreak = Math.max(
+      tail.lastIndexOf('\n'),
+      tail.lastIndexOf('。', tail.length - 2),
+      tail.lastIndexOf('！', tail.length - 2),
+      tail.lastIndexOf('？', tail.length - 2),
+      tail.lastIndexOf('!', tail.length - 2),
+      tail.lastIndexOf('?', tail.length - 2)
+    );
+    const lastSentence = tail.slice(lastBreak + 1).replace(/^[”’」』"'）\]\s]+/, '').trim();
+    if (lastSentence.length >= 6 && next.startsWith(lastSentence)) {
+      matchedLen = lastSentence.length;
+    }
+  }
+
+  if (!matchedLen) {
+    return { text: nextRaw, strippedChars: 0, strippedPrefix: '' };
+  }
+
+  const strippedPrefix = next.slice(0, matchedLen);
+  const remainder = next.slice(matchedLen).replace(/^[\r\n\s]+/, '');
+  // 安全护栏：仅当剩余正文具有实质内容（>= 6 字）时才执行剥离，绝不把整条续写剥空
+  if (countPlainChars(remainder) < 6) {
+    return { text: nextRaw, strippedChars: 0, strippedPrefix: '' };
+  }
+
+  return {
+    text: remainder,
+    strippedChars: countPlainChars(strippedPrefix),
+    strippedPrefix,
+  };
+}
+
 /* ---------------- 2. 双层记忆金字塔 + 跨卷远期关联旧章 TF-IDF 智能唤醒 ---------------- */
 
 export function extractRecallQuerySignals(book, querySeedText = '', worldEntries = []) {

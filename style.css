@@ -709,6 +709,59 @@ body.ns-body-lock {
 }
 #ns-editor-textarea::placeholder { color: var(--ns-text-muted); font-size: 14.5px; line-height: 1.9; }
 
+/* 主稿纸纯净阅读模式（与编辑字号/行距/主题统一，手机滑读零误触软键盘） */
+.ns-editor-reader {
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 20px max(24px, calc((100% - var(--ns-page-width)) / 2)) 90px;
+}
+.ns-reader-article {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ns-reader-meta {
+  font-size: 12px;
+  color: var(--ns-text-muted);
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--ns-border);
+}
+.ns-reader-body {
+  font-family: var(--ns-font-prose);
+  font-size: var(--ns-editor-size);
+  line-height: var(--ns-editor-lh);
+  letter-spacing: 0.025em;
+  color: var(--ns-text-main);
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ns-reader-para {
+  margin: 0 0 0.9em;
+}
+.ns-reader-para:last-child {
+  margin-bottom: 0;
+}
+.ns-reader-nav-footer {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ns-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#ns-toggle-read-mode-btn.ns-active {
+  background: var(--ns-accent-soft);
+  border-color: var(--ns-accent-border);
+  color: var(--ns-accent);
+}
+
 /* 划词就地悬浮改写气泡 */
 .ns-float-rewrite-bar {
   position: fixed;
@@ -927,9 +980,55 @@ body.ns-body-lock {
 .ns-review-para {
   margin: 0 0 0.85em;
   text-align: left;
+  border-radius: var(--ns-radius-sm);
+  transition: background 0.14s ease, opacity 0.14s ease;
 }
 .ns-review-para:last-child {
   margin-bottom: 0;
+}
+.ns-review-para-pickable {
+  cursor: pointer;
+  padding: 2px 4px;
+  margin-left: -4px;
+  margin-right: -4px;
+}
+.ns-review-para-pickable:hover {
+  background: var(--ns-bg-subtle);
+}
+.ns-review-para.ns-para-selected {
+  background: var(--ns-accent-soft);
+  box-shadow: inset 3px 0 0 var(--ns-accent);
+  padding: 4px 8px;
+}
+.ns-review-para.ns-para-dimmed {
+  opacity: 0.36;
+  text-decoration: line-through;
+  text-decoration-color: rgba(214, 96, 92, 0.55);
+}
+.ns-review-para-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: -4px 0 12px;
+  padding: 7px 10px;
+  border-radius: var(--ns-radius-sm);
+  background: var(--ns-bg-elevated);
+  border: 1px solid var(--ns-accent-border);
+  font-family: var(--ns-font-ui);
+}
+.ns-review-para-hint {
+  font-size: 11.5px;
+  color: var(--ns-text-secondary);
+  font-weight: 600;
+}
+.ns-review-cutoff-tip {
+  margin-top: 12px;
+  font-family: var(--ns-font-ui);
+  font-size: 11.5px;
+  color: var(--ns-text-muted);
+  text-align: center;
 }
 .ns-review-thinking-box {
   display: flex;
@@ -988,6 +1087,16 @@ body.ns-body-lock {
   background: var(--ns-accent-hover);
 }
 
+.ns-review-refine-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 24px;
+  border-top: 1px solid var(--ns-border);
+  background: var(--ns-bg-canvas);
+}
+
 .ns-review-footer {
   flex-shrink: 0;
   display: flex;
@@ -997,6 +1106,11 @@ body.ns-body-lock {
   padding: 9px 24px;
   border-top: 1px solid var(--ns-border);
   background: var(--ns-bg-elevated);
+}
+#ns-review-refine-toggle-btn.ns-active {
+  background: var(--ns-accent-soft);
+  color: var(--ns-accent);
+  border-color: var(--ns-accent-border);
 }
 
 .ns-review-diff-view {
@@ -1633,6 +1747,12 @@ body.ns-body-lock {
     padding: 12px 15px 40px;
     font-size: max(16px, var(--ns-editor-size));
   }
+  .ns-editor-reader {
+    padding: 12px 16px 48px;
+  }
+  .ns-reader-body {
+    font-size: max(16px, var(--ns-editor-size));
+  }
 
   /* 手机端划词改写栏：吸附在底部操作区正上方，横向可滑，绝不撞车系统原生复制气泡 */
   .ns-float-rewrite-bar {
@@ -1756,16 +1876,21 @@ body.ns-body-lock {
     padding: 8px 14px;
     font-size: 12.5px;
   }
+  .ns-review-refine-bar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
   .ns-review-footer {
-    padding: 9px 12px calc(10px + env(safe-area-inset-bottom, 0px));
-    gap: 8px;
+    padding: 9px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    gap: 6px;
     justify-content: stretch;
   }
   .ns-review-footer .ns-btn {
     min-height: 40px;
-    padding: 8px 12px;
-    font-size: 13.5px;
+    padding: 8px 10px;
+    font-size: 13px;
     justify-content: center;
+    white-space: nowrap;
   }
   #ns-review-accept-btn {
     flex: 1;
@@ -1863,21 +1988,19 @@ body.ns-body-lock {
     right: 8px;
   }
   .ns-sheet-switcher {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     padding-bottom: 2px;
   }
-  .ns-sheet-switcher::-webkit-scrollbar {
-    display: none;
-  }
   .ns-sheet-pill {
-    flex-shrink: 0;
+    width: 100%;
+    text-align: center;
     white-space: nowrap;
-    padding: 6px 12px;
-    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 4px;
+    font-size: 12.5px;
   }
   .ns-sheet-body {
     padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
